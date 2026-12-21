@@ -319,7 +319,7 @@ namespace GodotPCKExplorer
                     int ver_revision = fileReader.ReadInt32();
 
                     PCK_Version = new PCKVersion(ver_pack, ver_major, ver_minor, ver_revision);
-                    if (!PCKUtils.IsVersionInAllowedLimits(PCK_Version))
+                    if (!PCKUtils.IsPCKVersionStructurallySupported(PCK_Version))
                         throw new InvalidDataException($"不支援或不正確的 PCK 版本：{PCK_Version}。");
                 }
 
@@ -481,11 +481,10 @@ namespace GodotPCKExplorer
                     try
                     {
                         path = new UTF8Encoding(false, true).GetString(pathBytes);
-                        // Godot 4 aligns stored path byte lengths to four bytes. Its trailing
-                        // zero padding is not part of the path; earlier PCK versions must not
-                        // silently accept NUL bytes as padding.
-                        if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4)
-                            path = path.TrimEnd('\0');
+                        // PCK indices from legacy Godot 2/3 and newer Godot 4 builds
+                        // can contain trailing NUL terminator/alignment bytes. They are
+                        // outside the virtual path; embedded NUL characters remain invalid.
+                        path = path.TrimEnd('\0');
                     }
                     catch (DecoderFallbackException ex)
                     {

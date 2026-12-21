@@ -189,7 +189,7 @@ namespace GodotPCKExplorer
             const string baseOp = "封裝檔案";
             var op = baseOp;
 
-            if (!PCKUtils.IsVersionInAllowedLimits(godotVersion))
+            if (!PCKUtils.IsPCKVersionStructurallySupported(godotVersion))
             {
                 PCKActions.progress?.ShowMessage($"不支援或不正確的 PCK 版本：{godotVersion}。", "錯誤", MessageType.Error);
                 return false;

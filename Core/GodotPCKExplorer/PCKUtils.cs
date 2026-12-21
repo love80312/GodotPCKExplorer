@@ -346,6 +346,17 @@ namespace GodotPCKExplorer
             }
         }
 
+        /// <summary>
+        /// Validates the structural fields stored in a PCK header.
+        /// The PCK format version selects the binary layout; the Godot engine
+        /// version fields are metadata and are not restricted to the UI's
+        /// recommended format/version combinations.
+        /// </summary>
+        public static bool IsPCKVersionStructurallySupported(PCKVersion ver)
+        {
+            return ver.IsValid() && VersionLimits.ContainsKey(ver.Pack);
+        }
+
         public static bool IsVersionInAllowedLimits(PCKVersion ver)
         {
             if (!ver.IsValid())

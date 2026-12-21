@@ -48,6 +48,19 @@ public sealed class PCKRegressionTests
         Assert.That(PCKUtils.IsVersionInAllowedLimits(new PCKVersion(pack, major, minor, revision)), Is.EqualTo(expected));
     }
 
+    [TestCase(0, 2, 0, 0, true)]
+    [TestCase(1, 3, 5, 3, true)]
+    [TestCase(2, 5, 0, 0, true)]
+    [TestCase(3, 4, 0, 2, true)]
+    [TestCase(3, 4, 5, 0, true)]
+    [TestCase(4, 4, 5, 0, false)]
+    [TestCase(-1, 4, 5, 0, false)]
+    [TestCase(3, -1, 5, 0, false)]
+    public void IsPCKVersionStructurallySupported_DoesNotCoupleLayoutToEngineVersion(int pack, int major, int minor, int revision, bool expected)
+    {
+        Assert.That(PCKUtils.IsPCKVersionStructurallySupported(new PCKVersion(pack, major, minor, revision)), Is.EqualTo(expected));
+    }
+
     [TestCase(0)]
     [TestCase(1)]
     [TestCase(2)]

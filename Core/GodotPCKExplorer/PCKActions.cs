@@ -215,7 +215,7 @@ namespace GodotPCKExplorer
             if (File.Exists(filePath))
             {
                 var newVersion = new PCKVersion(strVersion);
-                if (!PCKUtils.IsVersionInAllowedLimits(newVersion))
+                if (!PCKUtils.IsPCKVersionStructurallySupported(newVersion))
                 {
                     progress?.ShowMessage($"不支援或不正確的 PCK 版本：「{newVersion}」。", "錯誤", MessageType.Error);
                     return false;
@@ -346,7 +346,7 @@ namespace GodotPCKExplorer
             if (Directory.Exists(dirPath))
             {
                 var ver = new PCKVersion(strVer);
-                if (!PCKUtils.IsVersionInAllowedLimits(ver))
+                if (!PCKUtils.IsPCKVersionStructurallySupported(ver))
                 {
                     progress?.ShowMessage($"不支援或不正確的 PCK 版本：「{ver}」。", "錯誤", MessageType.Error);
                     return false;
@@ -443,7 +443,7 @@ namespace GodotPCKExplorer
 
             var ver = new PCKVersion(strVer);
 
-            if (!PCKUtils.IsVersionInAllowedLimits(ver))
+            if (!PCKUtils.IsPCKVersionStructurallySupported(ver))
             {
                 progress?.ShowMessage($"不支援或不正確的 PCK 版本：「{ver}」。", "錯誤", MessageType.Error);
                 return false;
