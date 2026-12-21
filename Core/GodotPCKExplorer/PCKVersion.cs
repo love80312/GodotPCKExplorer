@@ -50,7 +50,7 @@ namespace GodotPCKExplorer
             return Pack >= 0 && Major >= 0 && Minor >= 0 && Revision >= 0;
         }
 
-        public override readonly bool Equals(object obj)
+        public override readonly bool Equals(object? obj)
         {
             return obj is PCKVersion v && this == v;
         }

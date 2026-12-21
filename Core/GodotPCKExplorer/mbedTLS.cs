@@ -31,13 +31,13 @@ namespace GodotPCKExplorer
             ctx = IntPtr.Zero;
         }
 
-        static T load_method<T>(NativeLibrary lib) where T : class
+        static T load_method<T>(NativeLibraryLoader.NativeLibrary lib) where T : class
         {
             var name = typeof(T).Name.Replace("_dg", "");
             return lib.LoadFunction<T>(name);
         }
 
-        internal static void LoadMethods(NativeLibrary lib)
+        internal static void LoadMethods(NativeLibraryLoader.NativeLibrary lib)
         {
             n_create_context ??= load_method<create_context_dg>(lib);
             n_destroy_context ??= load_method<destroy_context_dg>(lib);

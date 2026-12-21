@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
-using NativeLibraryLoader;
 
 namespace GodotPCKExplorer
 {
@@ -20,7 +19,7 @@ namespace GodotPCKExplorer
             get => mbedTLSLib != null;
         }
 
-        static NativeLibrary? mbedTLSLib = null;
+        static NativeLibraryLoader.NativeLibrary? mbedTLSLib = null;
 
         internal static IPCKProgressReporter progress;
 
@@ -115,7 +114,7 @@ namespace GodotPCKExplorer
             {
                 try
                 {
-                    mbedTLSLib = new NativeLibrary(lib_path);
+                    mbedTLSLib = new NativeLibraryLoader.NativeLibrary(lib_path);
                     mbedTLS.LoadMethods(mbedTLSLib);
                 }
                 catch (Exception ex)
