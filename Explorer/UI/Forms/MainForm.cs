@@ -58,9 +58,9 @@ namespace GodotPCKExplorer.UI
 
             searchText.KeyDown += new KeyEventHandler(searchText_KeyDown);
 
-            versionCheckerGitHub.Version已略過ByUser += (s, e) =>
+            versionCheckerGitHub.VersionSkippedByUser += (s, e) =>
             {
-                GUIConfig.Instance.SkipVersion = e.已略過Version.ToString();
+                GUIConfig.Instance.SkipVersion = e.SkippedVersion.ToString();
                 GUIConfig.Instance.Save();
             };
 
@@ -130,22 +130,22 @@ namespace GodotPCKExplorer.UI
                     text = $"目前已是最新版本：{customData["current_version"]}";
                     msg_type = MessageType.Info;
                     break;
-                case VersionCheckerGitHub.MSGType.失敗ToRequestInfo:
+                case VersionCheckerGitHub.MSGType.FailedToRequestInfo:
                     text = $"無法取得新版本資訊。\n{ex?.Message}";
                     caption = "錯誤";
                     msg_type = MessageType.Error;
                     break;
-                case VersionCheckerGitHub.MSGType.失敗ToGetInfo:
+                case VersionCheckerGitHub.MSGType.FailedToGetInfo:
                     text = $"無法取得新版本資訊。\n狀態碼：{customData["respose"]}";
                     caption = "錯誤";
                     msg_type = MessageType.Error;
                     break;
-                case VersionCheckerGitHub.MSGType.失敗ToProcessData:
+                case VersionCheckerGitHub.MSGType.FailedToProcessData:
                     text = $"檢查更新時發生錯誤。\n{ex?.Message}";
                     caption = "錯誤";
                     msg_type = MessageType.Error;
                     break;
-                case VersionCheckerGitHub.MSGType.失敗AlreadyRequesting:
+                case VersionCheckerGitHub.MSGType.FailedAlreadyRequesting:
                     text = $"無法提出請求：目前已有另一個請求正在執行。";
                     caption = "錯誤";
                     msg_type = MessageType.Error;
