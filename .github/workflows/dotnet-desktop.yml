@@ -1,4 +1,4 @@
-﻿name: .NET 10 Windows x64 Build
+name: .NET 10 Windows x64 Build
 
 on:
   push:
@@ -15,9 +15,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  regression-tests:
+    name: Regression tests (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Show SDK information
+        run: dotnet --info
+
+      - name: Restore regression tests
+        run: dotnet restore ./Tests/Tests.csproj -p:PlatformTarget=x64
+
+      - name: Run regression tests
+        run: dotnet test ./Tests/Tests.csproj -c Release --no-restore -p:PlatformTarget=x64 --logger "console;verbosity=normal"
+
   build-test-publish:
-    name: Build, test and publish (Windows x64)
+    name: Build and publish (Windows x64)
     runs-on: windows-latest
+    needs: regression-tests
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -37,9 +61,6 @@ jobs:
 
       - name: Build solution
         run: dotnet build .\GodotPCKExplorer.sln -c Release --no-restore -p:PlatformTarget=x64
-
-      - name: Run regression tests
-        run: dotnet test .\Tests\Tests.csproj -c Release --no-build -p:PlatformTarget=x64 --logger "console;verbosity=normal"
 
       - name: Publish Explorer UI
         run: dotnet publish .\Explorer\UI\GodotPCKExplorer.UI.csproj -c Release -r win-x64 --self-contained true -p:PlatformTarget=x64 -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishReadyToRun=false -o .\publish\GodotPCKExplorer
