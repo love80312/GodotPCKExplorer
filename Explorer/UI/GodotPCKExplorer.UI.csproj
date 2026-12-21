@@ -49,9 +49,6 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="..\Console\GodotPCKExplorer.Console.csproj">
-			<Aliases>ConsoleProject,%(Aliases)</Aliases>
-		</ProjectReference>
 		<ProjectReference Include="..\..\Core\GodotPCKExplorer\GodotPCKExplorer.csproj" />
 	</ItemGroup>
 

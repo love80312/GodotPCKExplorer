@@ -37,17 +37,8 @@
 		<None Remove="publish\**" />
 	</ItemGroup>
 
-	<Target Name="PreBuild" BeforeTargets="PreBuildEvent;GetAssemblyIdentity">
-		<ReadLinesFromFile File="..\bruteforcer_version.txt">
-			<Output TaskParameter="Lines" PropertyName="Version" />
-		</ReadLinesFromFile>
-	</Target>
-
 	<ItemGroup>
 		<ProjectReference Include="..\..\Core\GodotPCKExplorer\GodotPCKExplorer.csproj" />
-		<ProjectReference Include="..\Console\PCKBruteforcer.Console.csproj">
-			<Aliases>ConsoleProject,</Aliases>
-		</ProjectReference>
 		<ProjectReference Include="..\PCKBruteforcer\PCKBruteforcer.csproj" />
 	</ItemGroup>
 
