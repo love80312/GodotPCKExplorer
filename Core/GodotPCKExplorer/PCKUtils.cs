@@ -158,7 +158,7 @@ namespace GodotPCKExplorer
             {
                 int range = (int)Math.Min(BUFFER_MAX_SIZE, to - stream.Position);
                 ReadExactly(stream, md5_buffer, 0, range);
-                md5.TransformBlock(md5_buffer, 0, range, md5_buffer, 0);
+                md5.TransformBlock(md5_buffer, 0, range, null, 0);
             }
 
             md5.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
@@ -268,69 +268,72 @@ namespace GodotPCKExplorer
         static void GetListOfFilesToPackRecursive(string folder, List<PCKPackerRegularFile> files, ref string basePath, ref PCKVersion version, ref string packPathPrefix, ref bool cancel, CancellationToken? cancellationToken = null)
         {
             const string op = "掃描資料夾";
-            string[] directories;
+
+            // Keep directory enumeration lazy. Materializing GetDirectories/GetFiles creates
+            // temporary arrays proportional to the number of entries in each directory.
             try
             {
-                directories = Directory.GetDirectories(folder);
+                foreach (string directory in Directory.EnumerateDirectories(folder))
+                {
+                    if (cancel || (cancellationToken?.IsCancellationRequested ?? false))
+                        return;
+
+                    try
+                    {
+                        // Do not follow junctions/symbolic links: they can escape the selected root or create recursion loops.
+                        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                            continue;
+                    }
+                    catch (Exception ex)
+                    {
+                        cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此資料夾！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
+                        if (cancel)
+                            return;
+                        continue;
+                    }
+
+                    GetListOfFilesToPackRecursive(directory, files, ref basePath, ref version, ref packPathPrefix, ref cancel, cancellationToken);
+                }
             }
             catch (Exception ex)
             {
-                cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此資料夾！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
-                return;
-            }
-
-            foreach (string directory in directories)
-            {
-                if (cancel || (cancellationToken?.IsCancellationRequested ?? false))
+                cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此資料夾剩餘的子資料夾！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
+                if (cancel)
                     return;
-
-                try
-                {
-                    // Do not follow junctions/symbolic links: they can escape the selected root or create recursion loops.
-                    if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
-                        continue;
-                }
-                catch (Exception ex)
-                {
-                    cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此資料夾！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
-                    if (cancel) return;
-                    continue;
-                }
-
-                GetListOfFilesToPackRecursive(directory, files, ref basePath, ref version, ref packPathPrefix, ref cancel, cancellationToken);
             }
 
-            string[] filePaths;
+            if (cancel || (cancellationToken?.IsCancellationRequested ?? false))
+                return;
+
             try
             {
-                filePaths = Directory.GetFiles(folder);
+                foreach (string filePath in Directory.EnumerateFiles(folder))
+                {
+                    if (cancel || (cancellationToken?.IsCancellationRequested ?? false))
+                        return;
+
+                    try
+                    {
+                        if ((File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
+                            continue;
+
+                        var file = new PCKPackerRegularFile(filePath, basePath);
+                        file.UpdateFileInfo(version, packPathPrefix);
+                        files.Add(file);
+                        PCKActions.progress?.LogProgress(op, filePath);
+                        PCKActions.progress?.LogProgress(op, files.Count, "找到檔案數：");
+                    }
+                    catch (Exception ex)
+                    {
+                        cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此檔案！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
+                        if (cancel)
+                            return;
+                    }
+                }
             }
             catch (Exception ex)
             {
-                cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此資料夾！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
-                return;
-            }
-
-            foreach (string filePath in filePaths)
-            {
-                if (cancel || (cancellationToken?.IsCancellationRequested ?? false))
-                    return;
-
-                try
-                {
-                    if ((File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
-                        continue;
-
-                    var file = new PCKPackerRegularFile(filePath, basePath);
-                    file.UpdateFileInfo(version, packPathPrefix);
-                    files.Add(file);
-                    PCKActions.progress?.LogProgress(op, filePath);
-                    PCKActions.progress?.LogProgress(op, files.Count, "找到檔案數：");
-                }
-                catch (Exception ex)
-                {
-                    cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此檔案！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
-                }
+                cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此資料夾剩餘的檔案！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
             }
         }
 

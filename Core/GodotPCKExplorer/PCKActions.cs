@@ -556,7 +556,7 @@ namespace GodotPCKExplorer
                     // rip pck
                     if (outFile != null)
                     {
-                        if (pckReader.RipPCKFileFromExe(outFile))
+                        if (pckReader.RipPCKFileFromExe(outFile, cancellationToken))
                         {
                             if (showMessage)
                                 progress?.ShowMessage($"已完成從其他檔案擷取 PCK。", "進度", MessageType.Info);

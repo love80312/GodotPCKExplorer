@@ -1,5 +1,6 @@
 ﻿using NativeLibraryLoader;
 using System;
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
@@ -106,13 +107,36 @@ namespace GodotPCKExplorer
             if (r_dst_size > int.MaxValue || r_dst.Length < r_dst_size)
                 throw new ArgumentException("目的緩衝區不足以容納 AES 對齊後的輸出資料。", nameof(r_dst));
 
-            // The native routine reads the aligned length, so explicitly pad the final partial block.
-            byte[] paddedSource = new byte[(int)r_dst_size];
-            p_src.Span.CopyTo(paddedSource);
-            fixed (byte* p_iv_ptr = &MemoryMarshal.GetReference(p_iv.Span))
-            fixed (byte* p_src_ptr = &MemoryMarshal.GetReference(paddedSource.AsSpan()))
-            fixed (byte* r_dst_ptr = &MemoryMarshal.GetReference(r_dst.Span))
-                return n_encrypt_cfb(ctx, (ulong)r_dst_size, p_iv_ptr, p_src_ptr, r_dst_ptr) == 0;
+            // Full chunks are already AES-block aligned. Pass them directly to the native
+            // routine instead of allocating and copying a new buffer for every chunk.
+            if (p_src.Length == r_dst_size)
+            {
+                fixed (byte* p_iv_ptr = &MemoryMarshal.GetReference(p_iv.Span))
+                fixed (byte* p_src_ptr = &MemoryMarshal.GetReference(p_src.Span))
+                fixed (byte* r_dst_ptr = &MemoryMarshal.GetReference(r_dst.Span))
+                    return n_encrypt_cfb(ctx, (ulong)r_dst_size, p_iv_ptr, p_src_ptr, r_dst_ptr) == 0;
+            }
+
+            // Only the final partial block needs a padded input buffer. Rent it so many
+            // small encrypted files do not create a separate short-lived array each time.
+            byte[] paddedSource = ArrayPool<byte>.Shared.Rent((int)r_dst_size);
+            try
+            {
+                Span<byte> paddedSpan = paddedSource.AsSpan(0, (int)r_dst_size);
+                paddedSpan.Clear();
+                p_src.Span.CopyTo(paddedSpan);
+
+                fixed (byte* p_iv_ptr = &MemoryMarshal.GetReference(p_iv.Span))
+                fixed (byte* p_src_ptr = &MemoryMarshal.GetReference(paddedSpan))
+                fixed (byte* r_dst_ptr = &MemoryMarshal.GetReference(r_dst.Span))
+                    return n_encrypt_cfb(ctx, (ulong)r_dst_size, p_iv_ptr, p_src_ptr, r_dst_ptr) == 0;
+            }
+            finally
+            {
+                // The buffer may contain plaintext. Clear the used portion before returning it.
+                CryptographicOperations.ZeroMemory(paddedSource.AsSpan(0, (int)r_dst_size));
+                ArrayPool<byte>.Shared.Return(paddedSource);
+            }
         }
     }
 }

@@ -5,7 +5,7 @@ using NUnit.Framework;
 
 namespace Tests;
 
-[TestFixture]
+[TestFixture, NonParallelizable]
 public sealed class PCKRegressionTests
 {
     sealed class ShortReadStream : MemoryStream
@@ -14,6 +14,98 @@ public sealed class PCKRegressionTests
         public ShortReadStream(byte[] data, int maxChunk) : base(data, writable: false) => _maxChunk = maxChunk;
         public override int Read(byte[] buffer, int offset, int count) => base.Read(buffer, offset, Math.Min(count, _maxChunk));
         public override int Read(Span<byte> buffer) => base.Read(buffer[..Math.Min(buffer.Length, _maxChunk)]);
+    }
+
+
+    [TestCase(1)]
+    [TestCase(15)]
+    [TestCase(16)]
+    [TestCase(17)]
+    [TestCase(31)]
+    [TestCase(32)]
+    [TestCase(PCKUtils.BUFFER_MAX_SIZE)]
+    [TestCase(PCKUtils.BUFFER_MAX_SIZE + 1)]
+    public void MbedTLS_EncryptCFB_HandlesAlignedAndPartialBlocks(int sourceLength)
+    {
+        PCKActions.Init();
+        try
+        {
+            Assert.That(PCKActions.IsMbedTLSLibLoaded, Is.True, "原生 AES 程式庫必須先載入。");
+
+            byte[] key = Enumerable.Range(0, 32).Select(i => (byte)(i * 7 + 3)).ToArray();
+            byte[] initialIV = Enumerable.Range(0, mbedTLS.CHUNK_SIZE).Select(i => (byte)(i * 11 + 5)).ToArray();
+            byte[] source = Enumerable.Range(0, sourceLength).Select(i => (byte)(i * 13 + 9)).ToArray();
+            int alignedLength = checked((int)PCKUtils.AlignAddress(sourceLength, mbedTLS.CHUNK_SIZE));
+            byte[] encrypted = new byte[alignedLength];
+            byte[] decrypted = new byte[alignedLength];
+            byte[] encryptIV = initialIV.ToArray();
+            byte[] decryptIV = initialIV.ToArray();
+
+            using (var encryptor = new mbedTLS())
+            {
+                encryptor.set_key(key);
+                Assert.That(encryptor.encrypt_cfb(encryptIV, source, encrypted, out long outputSize), Is.True);
+                Assert.That(outputSize, Is.EqualTo(alignedLength));
+            }
+
+            using (var decryptor = new mbedTLS())
+            {
+                decryptor.set_key(key);
+                Assert.That(decryptor.decrypt_cfb(decryptIV, encrypted, decrypted), Is.True);
+            }
+
+            Assert.That(decrypted.AsSpan(0, sourceLength).ToArray(), Is.EqualTo(source));
+            Assert.That(decrypted.AsSpan(sourceLength).ToArray().All(value => value == 0), Is.True);
+        }
+        finally
+        {
+            PCKActions.Cleanup();
+        }
+    }
+
+    [Test]
+    public void MbedTLS_EncryptCFB_ContinuesAcrossFullBlockAndPartialTail()
+    {
+        PCKActions.Init();
+        try
+        {
+            Assert.That(PCKActions.IsMbedTLSLibLoaded, Is.True, "原生 AES 程式庫必須先載入。");
+
+            byte[] key = Enumerable.Range(0, 32).Select(i => (byte)(i * 5 + 1)).ToArray();
+            byte[] initialIV = Enumerable.Range(0, mbedTLS.CHUNK_SIZE).Select(i => (byte)(i * 9 + 2)).ToArray();
+            byte[] firstBlock = Enumerable.Range(0, PCKUtils.BUFFER_MAX_SIZE).Select(i => (byte)(i * 3 + 7)).ToArray();
+            byte[] finalBlock = [0x21];
+            byte[] encryptedFirst = new byte[firstBlock.Length];
+            byte[] encryptedFinal = new byte[mbedTLS.CHUNK_SIZE];
+            byte[] decryptedFirst = new byte[firstBlock.Length];
+            byte[] decryptedFinal = new byte[mbedTLS.CHUNK_SIZE];
+            byte[] encryptIV = initialIV.ToArray();
+            byte[] decryptIV = initialIV.ToArray();
+
+            using (var encryptor = new mbedTLS())
+            {
+                encryptor.set_key(key);
+                Assert.That(encryptor.encrypt_cfb(encryptIV, firstBlock, encryptedFirst, out long firstSize), Is.True);
+                Assert.That(firstSize, Is.EqualTo(firstBlock.Length));
+                Assert.That(encryptor.encrypt_cfb(encryptIV, finalBlock, encryptedFinal, out long finalSize), Is.True);
+                Assert.That(finalSize, Is.EqualTo(mbedTLS.CHUNK_SIZE));
+            }
+
+            using (var decryptor = new mbedTLS())
+            {
+                decryptor.set_key(key);
+                Assert.That(decryptor.decrypt_cfb(decryptIV, encryptedFirst, decryptedFirst), Is.True);
+                Assert.That(decryptor.decrypt_cfb(decryptIV, encryptedFinal, decryptedFinal), Is.True);
+            }
+
+            Assert.That(decryptedFirst, Is.EqualTo(firstBlock));
+            Assert.That(decryptedFinal[0], Is.EqualTo(finalBlock[0]));
+            Assert.That(decryptedFinal.AsSpan(1).ToArray().All(value => value == 0), Is.True);
+        }
+        finally
+        {
+            PCKActions.Cleanup();
+        }
     }
 
     [Test]

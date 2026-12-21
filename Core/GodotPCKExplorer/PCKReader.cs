@@ -33,6 +33,8 @@ namespace GodotPCKExplorer
 
     public sealed class PCKReader : IDisposable
     {
+        // Reuse the strict decoder for every index entry instead of allocating one per file.
+        static readonly UTF8Encoding StrictUtf8Encoding = new(false, true);
         BinaryReader? binReader = null;
         // Readers created by OpenFile(path) are owned here. Readers supplied by callers
         // through OpenFile(BinaryReader) remain owned by the caller.
@@ -480,7 +482,7 @@ namespace GodotPCKExplorer
                     string path;
                     try
                     {
-                        path = new UTF8Encoding(false, true).GetString(pathBytes);
+                        path = StrictUtf8Encoding.GetString(pathBytes);
                         // PCK indices from legacy Godot 2/3 and newer Godot 4 builds
                         // can contain trailing NUL terminator/alignment bytes. They are
                         // outside the virtual path; embedded NUL characters remain invalid.

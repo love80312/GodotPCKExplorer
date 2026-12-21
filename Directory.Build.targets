@@ -1,17 +1,29 @@
 <Project>
   <PropertyGroup>
-    <_GodotPCKExplorerIsWindowsX64App Condition="'$(MSBuildProjectName)' == 'GodotPCKExplorer.Console' Or '$(MSBuildProjectName)' == 'GodotPCKExplorer.UI' Or '$(MSBuildProjectName)' == 'PCKBruteforcer.Console' Or '$(MSBuildProjectName)' == 'PCKBruteforcer.UI' Or '$(MSBuildProjectName)' == 'Tests'">true</_GodotPCKExplorerIsWindowsX64App>
+    <_GodotPCKExplorerIsExecutableProject Condition="'$(MSBuildProjectName)' == 'GodotPCKExplorer.Console' Or '$(MSBuildProjectName)' == 'GodotPCKExplorer.UI' Or '$(MSBuildProjectName)' == 'PCKBruteforcer.Console' Or '$(MSBuildProjectName)' == 'PCKBruteforcer.UI' Or '$(MSBuildProjectName)' == 'Tests'">true</_GodotPCKExplorerIsExecutableProject>
   </PropertyGroup>
 
-  <!-- Native AES is loaded relative to AppContext.BaseDirectory. Copy it explicitly
-       into every executable/test output and publish folder, not only the class library. -->
-  <Target Name="CopyGodotPCKExplorerNativeLibraryToOutput" AfterTargets="Build" Condition="'$(_GodotPCKExplorerIsWindowsX64App)' == 'true'">
-    <MakeDir Directories="$(TargetDir)mbedTLS\win_x64" />
-    <Copy SourceFiles="$(MSBuildThisFileDirectory)Core\GodotPCKExplorer\mbedTLS\win_x64\mbedTLS_AES.dll" DestinationFiles="$(TargetDir)mbedTLS\win_x64\mbedTLS_AES.dll" SkipUnchangedFiles="true" />
+  <!-- Resolve the native AES library beside each executable/test host. -->
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+    <_GodotPCKNativeFolder>win_x64</_GodotPCKNativeFolder>
+    <_GodotPCKNativeFile>mbedTLS_AES.dll</_GodotPCKNativeFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(OS)' != 'Windows_NT' And ('$(NETCoreSdkRuntimeIdentifier)' == 'osx-x64' Or '$(NETCoreSdkRuntimeIdentifier)' == 'osx-arm64')">
+    <_GodotPCKNativeFolder>mac_universal</_GodotPCKNativeFolder>
+    <_GodotPCKNativeFile>mbedTLS_AES.dylib</_GodotPCKNativeFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(OS)' != 'Windows_NT' And '$(NETCoreSdkRuntimeIdentifier)' != 'osx-x64' And '$(NETCoreSdkRuntimeIdentifier)' != 'osx-arm64'">
+    <_GodotPCKNativeFolder>linux_x64</_GodotPCKNativeFolder>
+    <_GodotPCKNativeFile>mbedTLS_AES.so</_GodotPCKNativeFile>
+  </PropertyGroup>
+
+  <Target Name="CopyGodotPCKExplorerNativeLibraryToOutput" AfterTargets="Build" Condition="'$(_GodotPCKExplorerIsExecutableProject)' == 'true'">
+    <MakeDir Directories="$(TargetDir)mbedTLS/$(_GodotPCKNativeFolder)" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)Core/GodotPCKExplorer/mbedTLS/$(_GodotPCKNativeFolder)/$(_GodotPCKNativeFile)" DestinationFiles="$(TargetDir)mbedTLS/$(_GodotPCKNativeFolder)/$(_GodotPCKNativeFile)" SkipUnchangedFiles="true" />
   </Target>
 
-  <Target Name="CopyGodotPCKExplorerNativeLibraryToPublish" AfterTargets="Publish" Condition="'$(_GodotPCKExplorerIsWindowsX64App)' == 'true'">
-    <MakeDir Directories="$(PublishDir)mbedTLS\win_x64" />
-    <Copy SourceFiles="$(MSBuildThisFileDirectory)Core\GodotPCKExplorer\mbedTLS\win_x64\mbedTLS_AES.dll" DestinationFiles="$(PublishDir)mbedTLS\win_x64\mbedTLS_AES.dll" SkipUnchangedFiles="true" />
+  <Target Name="CopyGodotPCKExplorerNativeLibraryToPublish" AfterTargets="Publish" Condition="'$(_GodotPCKExplorerIsExecutableProject)' == 'true'">
+    <MakeDir Directories="$(PublishDir)mbedTLS/$(_GodotPCKNativeFolder)" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)Core/GodotPCKExplorer/mbedTLS/$(_GodotPCKNativeFolder)/$(_GodotPCKNativeFile)" DestinationFiles="$(PublishDir)mbedTLS/$(_GodotPCKNativeFolder)/$(_GodotPCKNativeFile)" SkipUnchangedFiles="true" />
   </Target>
 </Project>
