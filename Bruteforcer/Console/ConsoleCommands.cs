@@ -1,4 +1,4 @@
-﻿// ExitCode = 1: Exception
+// ExitCode = 1: Exception
 // ExitCode = 2: Error
 // ExitCode = 3: Error Help
 // ExitCode = 4: Error Failed Command
@@ -26,7 +26,7 @@ namespace PCKBruteforcer.Cmd
                 LogEx(ex);
             }
 
-            var help = () => { Program.Log("Please specify which action you want to run."); HelpCommand(); };
+            var help = () => { Program.Log("請指定要執行的動作。"); HelpCommand(); };
 
             if (args.Length > 0)
                 IterateCommands(
@@ -56,7 +56,7 @@ namespace PCKBruteforcer.Cmd
         {
             runWithArgs = true;
 
-            Program.Log("Help:");
+            Program.Log("說明：");
             Program.LogHelp();
             return;
 
@@ -122,7 +122,7 @@ namespace PCKBruteforcer.Cmd
                 }
                 else
                 {
-                    LogErrHelp($"Invalid number of arguments! Expected from 2 to 6, but got {args.Length}");
+                    LogErrHelp($"引數數量不正確！預期為 2 到 6 個，實際收到 {args.Length} 個。");
                     return;
                 }
             }

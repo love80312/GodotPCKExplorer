@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Collections;
 using System.IO.Compression;
 using GodotPCKExplorer;
@@ -76,10 +76,10 @@ namespace Tests
                 var lines = console_output.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
                 foreach (var l in lines)
                 {
-                    if (l.StartsWith("Version string for this program: "))
+                    const string versionPrefix = "本程式使用的版本字串：";
+                    if (l.StartsWith(versionPrefix, StringComparison.Ordinal))
                     {
-                        var parts = l.Split(':');
-                        ver = new PCKVersion(parts[^1]);
+                        ver = new PCKVersion(l.Substring(versionPrefix.Length).Trim());
                     }
                 }
             }
@@ -497,7 +497,7 @@ namespace Tests
                 }
             }
 
-            if (GodotVersionMajor >= 4 && ver.Minor >= 4)
+            if (GodotVersionMajor > 4 || (GodotVersionMajor == 4 && ver.Minor >= 4))
             {
                 Title("Removal files");
 

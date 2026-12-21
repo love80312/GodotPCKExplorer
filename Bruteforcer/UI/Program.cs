@@ -20,7 +20,7 @@ namespace PCKBruteforcer.UI
         {
             // InvariantCulture for console and UI
             Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
-            Thread.CurrentThread.CurrentUICulture = CultureInfo.InvariantCulture;
+            Thread.CurrentThread.CurrentUICulture = CultureInfo.GetCultureInfo("zh-TW");
 
             if (!Directory.Exists(GlobalConstants.AppDataPath))
                 Directory.CreateDirectory(GlobalConstants.AppDataPath);
@@ -46,7 +46,7 @@ namespace PCKBruteforcer.UI
 
         public static void LogHelp()
         {
-            Log("\nThere is no HelpText");
+            Log("\n目前沒有可用的說明文字。");
         }
     }
 }

@@ -63,8 +63,8 @@
             // 
             // ofd_exe
             // 
-            ofd_exe.Filter = "Executable|*.exe|All files|*.*";
-            ofd_exe.Title = "Select .exe file";
+            ofd_exe.Filter = "執行檔|*.exe|所有檔案|*.*";
+            ofd_exe.Title = "選取 EXE 執行檔";
             // 
             // btn_start
             // 
@@ -73,7 +73,7 @@
             btn_start.Name = "btn_start";
             btn_start.Size = new Size(529, 25);
             btn_start.TabIndex = 4;
-            btn_start.Text = "Try to get the key";
+            btn_start.Text = "嘗試取得金鑰";
             btn_start.UseVisualStyleBackColor = true;
             btn_start.Click += btn_start_Click;
             // 
@@ -92,7 +92,7 @@
             label2.Name = "label2";
             label2.Size = new Size(48, 15);
             label2.TabIndex = 3;
-            label2.Text = "PCK file";
+            label2.Text = "PCK 檔案";
             // 
             // tb_exe
             // 
@@ -109,7 +109,7 @@
             label1.Name = "label1";
             label1.Size = new Size(45, 15);
             label1.TabIndex = 2;
-            label1.Text = "EXE file";
+            label1.Text = "EXE 檔案";
             // 
             // btn_exe
             // 
@@ -118,7 +118,7 @@
             btn_exe.Name = "btn_exe";
             btn_exe.Size = new Size(88, 23);
             btn_exe.TabIndex = 5;
-            btn_exe.Text = "Browse...";
+            btn_exe.Text = "瀏覽...";
             btn_exe.UseVisualStyleBackColor = true;
             btn_exe.Click += btn_exe_Click;
             // 
@@ -129,14 +129,14 @@
             btn_pck.Name = "btn_pck";
             btn_pck.Size = new Size(88, 23);
             btn_pck.TabIndex = 6;
-            btn_pck.Text = "Browse...";
+            btn_pck.Text = "瀏覽...";
             btn_pck.UseVisualStyleBackColor = true;
             btn_pck.Click += btn_pck_Click;
             // 
             // ofd_pck
             // 
-            ofd_pck.Filter = "PCK container|*.exe;*.pck|All files|*.*";
-            ofd_pck.Title = "Select .pck file";
+            ofd_pck.Filter = "PCK 容器|*.exe;*.pck|所有檔案|*.*";
+            ofd_pck.Title = "選取 PCK 封裝檔";
             // 
             // tb_result
             // 
@@ -158,7 +158,7 @@
             nud_threads.Name = "nud_threads";
             nud_threads.Size = new Size(51, 23);
             nud_threads.TabIndex = 9;
-            toolTip1.SetToolTip(nud_threads, "Threads");
+            toolTip1.SetToolTip(nud_threads, "執行緒數量");
             nud_threads.Value = new decimal(new int[] { 4, 0, 0, 0 });
             // 
             // cb_inMemory
@@ -170,8 +170,8 @@
             cb_inMemory.Name = "cb_inMemory";
             cb_inMemory.Size = new Size(84, 19);
             cb_inMemory.TabIndex = 12;
-            cb_inMemory.Text = "In memory";
-            toolTip1.SetToolTip(cb_inMemory, "Load PCK parts into RAM");
+            cb_inMemory.Text = "載入至記憶體";
+            toolTip1.SetToolTip(cb_inMemory, "將 PCK 資料載入記憶體");
             cb_inMemory.UseVisualStyleBackColor = true;
             // 
             // nud_from
@@ -182,7 +182,7 @@
             nud_from.Name = "nud_from";
             nud_from.Size = new Size(125, 23);
             nud_from.TabIndex = 9;
-            toolTip1.SetToolTip(nud_from, "Start address");
+            toolTip1.SetToolTip(nud_from, "起始位址");
             // 
             // nud_to
             // 
@@ -192,7 +192,7 @@
             nud_to.Name = "nud_to";
             nud_to.Size = new Size(125, 23);
             nud_to.TabIndex = 9;
-            toolTip1.SetToolTip(nud_to, "End address");
+            toolTip1.SetToolTip(nud_to, "結束位址");
             // 
             // tlp_progressTable
             // 
@@ -227,7 +227,7 @@
             l_elapsedTime.Name = "l_elapsedTime";
             l_elapsedTime.Size = new Size(145, 23);
             l_elapsedTime.TabIndex = 14;
-            l_elapsedTime.Text = "Elapsed: 00:00:00";
+            l_elapsedTime.Text = "已經過：00:00:00";
             l_elapsedTime.TextAlign = ContentAlignment.MiddleRight;
             // 
             // tableLayoutPanel1
@@ -259,7 +259,7 @@
             l_estimatedTime.Name = "l_estimatedTime";
             l_estimatedTime.Size = new Size(143, 23);
             l_estimatedTime.TabIndex = 16;
-            l_estimatedTime.Text = "Estimated: 00:00:00";
+            l_estimatedTime.Text = "預估總耗時：00:00:00";
             l_estimatedTime.TextAlign = ContentAlignment.MiddleRight;
             // 
             // l_remaningTime
@@ -270,7 +270,7 @@
             l_remaningTime.Name = "l_remaningTime";
             l_remaningTime.Size = new Size(143, 23);
             l_remaningTime.TabIndex = 15;
-            l_remaningTime.Text = "Remaining: 00:00:00";
+            l_remaningTime.Text = "剩餘時間：00:00:00";
             l_remaningTime.TextAlign = ContentAlignment.MiddleRight;
             // 
             // label3
@@ -344,7 +344,7 @@
             MaximumSize = new Size(1491, 830);
             MinimumSize = new Size(569, 317);
             Name = "BruteforcerMainForm";
-            Text = "PCK Bruteforcer";
+            Text = "PCK 金鑰搜尋器";
             FormClosing += MainForm_FormClosing;
             DragDrop += BruteforcerMainForm_DragDrop;
             DragEnter += BruteforcerMainForm_DragEnter;

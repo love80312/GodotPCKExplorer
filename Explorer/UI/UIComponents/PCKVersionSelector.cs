@@ -63,7 +63,7 @@ namespace GodotPCKExplorer.UI.UIComponents
             if (!int.TryParse((string)(cb_ver.SelectedItem ?? ""), out int pack_ver))
             {
                 if (!silent)
-                    Program.ShowMessage("Incorrect package version format.", "Error", MessageType.Error);
+                    Program.ShowMessage("PCK 版本格式不正確。", "錯誤", MessageType.Error);
 
                 return new PCKVersion(-1, -1, -1, -1);
             }
@@ -75,12 +75,12 @@ namespace GodotPCKExplorer.UI.UIComponents
                 if (PCKUtils.VersionLimits.TryGetValue(pack_ver, out PCKUtils.VersionLimitRanges ranges))
                 {
                     if (!silent)
-                        Program.ShowMessage($"Incorrect PCK version.\nValid versions are in the range (inclusive): {ranges.MinMajor}.{ranges.MinMinor}.{ranges.MinRevision} - {ranges.MaxMajor}.{ranges.MaxMinor}.{ranges.MaxRevision}", "Error", MessageType.Error);
+                        Program.ShowMessage($"PCK 版本不正確。\n有效版本範圍（包含端點）： {ranges.MinMajor}.{ranges.MinMinor}.{ranges.MinRevision} - {ranges.MaxMajor}.{ranges.MaxMinor}.{ranges.MaxRevision}", "錯誤", MessageType.Error);
                 }
                 else
                 {
                     if (!silent)
-                        Program.ShowMessage("Incorrect PCK version.", "Error", MessageType.Error);
+                        Program.ShowMessage("PCK 版本不正確。", "錯誤", MessageType.Error);
                 }
 
                 return new PCKVersion(-1, -1, -1, -1);

@@ -44,7 +44,7 @@
             label1.Name = "label1";
             label1.Size = new Size(213, 15);
             label1.TabIndex = 0;
-            label1.Text = "256-bit AES key in hexadecimal format:";
+            label1.Text = "AES-256 金鑰（64 位十六進位字元）：";
             // 
             // cb_encrypt_index
             // 
@@ -54,7 +54,7 @@
             cb_encrypt_index.Name = "cb_encrypt_index";
             cb_encrypt_index.Size = new Size(160, 19);
             cb_encrypt_index.TabIndex = 2;
-            cb_encrypt_index.Text = "Encrypt Index ( files info )";
+            cb_encrypt_index.Text = "加密索引（檔案清單）";
             cb_encrypt_index.UseVisualStyleBackColor = true;
             // 
             // cb_encrypt_files
@@ -65,7 +65,7 @@
             cb_encrypt_files.Name = "cb_encrypt_files";
             cb_encrypt_files.Size = new Size(90, 19);
             cb_encrypt_files.TabIndex = 3;
-            cb_encrypt_files.Text = "Encrypt files";
+            cb_encrypt_files.Text = "加密檔案";
             cb_encrypt_files.UseVisualStyleBackColor = true;
             // 
             // btn_ok
@@ -76,7 +76,7 @@
             btn_ok.Name = "btn_ok";
             btn_ok.Size = new Size(552, 27);
             btn_ok.TabIndex = 4;
-            btn_ok.Text = "Apply";
+            btn_ok.Text = "套用";
             btn_ok.UseVisualStyleBackColor = true;
             btn_ok.Click += btn_ok_Click;
             // 
@@ -98,7 +98,7 @@
             button1.Name = "button1";
             button1.Size = new Size(70, 27);
             button1.TabIndex = 6;
-            button1.Text = "Generate";
+            button1.Text = "產生";
             button1.UseVisualStyleBackColor = true;
             button1.Click += button1_Click;
             // 
@@ -117,7 +117,7 @@
             MaximumSize = new Size(1192, 189);
             MinimumSize = new Size(292, 189);
             Name = "CreatePCKEncryption";
-            Text = "Encryption Settings";
+            Text = "加密設定";
             ResumeLayout(false);
             PerformLayout();
         }

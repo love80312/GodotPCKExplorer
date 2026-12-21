@@ -1,7 +1,8 @@
-<Project>
+﻿<Project>
 	<PropertyGroup>
 		<Nullable>enable</Nullable>
 		<ProduceReferenceAssembly>False</ProduceReferenceAssembly>
+		<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
 		<BaseOutputPath>$(MSBuildThisFileDirectory)bin\$(MSBuildProjectName)\$(PlatformShortName)</BaseOutputPath>
 		<BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)obj\$(MSBuildProjectName)\$(PlatformShortName)</BaseIntermediateOutputPath>
 	</PropertyGroup>

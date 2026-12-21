@@ -88,7 +88,7 @@ namespace NativeLibraryLoader
             IntPtr functionPtr = _loader.LoadFunctionPointer(Handle, name);
             if (functionPtr == IntPtr.Zero)
             {
-                throw new InvalidOperationException($"No function was found with the name {name}.");
+                throw new InvalidOperationException($"找不到名稱為 {name} 的匯出函式。");
             }
 
             return Marshal.GetDelegateForFunctionPointer<T>(functionPtr);

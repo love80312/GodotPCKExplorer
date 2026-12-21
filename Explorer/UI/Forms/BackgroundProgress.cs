@@ -23,16 +23,47 @@ namespace GodotPCKExplorer.UI
             cancellationTokenSource = new();
         }
 
+        private volatile bool workerFinished;
+
         private void BackgroundProgress_Shown(object? sender, EventArgs e)
         {
-            work = new Thread(new ThreadStart(() =>
+            work = new Thread(() =>
             {
-                work_action(cancellationTokenSource.Token);
-                if (!cancellationTokenSource.IsCancellationRequested)
+                try
                 {
-                    BeginInvoke(new Action(Close));
+                    work_action(cancellationTokenSource.Token);
                 }
-            }));
+                catch (Exception ex)
+                {
+                    Program.Log(ex);
+                    Program.ShowMessage(ex, MessageType.Error);
+                }
+                finally
+                {
+                    workerFinished = true;
+                    try
+                    {
+                        if (IsHandleCreated && !IsDisposed)
+                            BeginInvoke(new Action(() =>
+                            {
+                                if (!IsDisposed)
+                                    Close();
+                            }));
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // The form has already been disposed.
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // The form handle may be destroyed while the worker is finishing.
+                    }
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "GodotPCKExplorer.ProgressWorker"
+            };
             work.Start();
         }
 
@@ -52,7 +83,7 @@ namespace GodotPCKExplorer.UI
                     prevUpdateTime = DateTime.UtcNow;
 
                     prevPercent = prct;
-                    l_status.Text = $"Progress: {prct}%";
+                    l_status.Text = $"進度：{prct}%";
                 }
                 progressBar1.Value = prct;
             }
@@ -73,21 +104,35 @@ namespace GodotPCKExplorer.UI
 
         private void btn_cancel_Click(object? sender, EventArgs e)
         {
-            cancellationTokenSource.Cancel();
-            Close();
+            RequestCancellation();
+        }
+
+        private void RequestCancellation()
+        {
+            if (!cancellationTokenSource.IsCancellationRequested)
+                cancellationTokenSource.Cancel();
+
+            btn_cancel.Enabled = false;
+            btn_cancel.Text = "取消中…";
         }
 
         private void BackgroundProgress_FormClosing(object? sender, FormClosingEventArgs e)
         {
-            cancellationTokenSource.Cancel();
-            if (work != null)
+            if (work != null && work.IsAlive && !workerFinished)
             {
-                if (work.IsAlive)
-                    work.Join();
+                // Never join the worker on the UI thread: progress callbacks and dialogs
+                // may need that thread, otherwise closing this form can deadlock.
+                e.Cancel = true;
+                RequestCancellation();
+                return;
             }
-            work = null;
+
+            if (!cancellationTokenSource.IsCancellationRequested)
+                cancellationTokenSource.Cancel();
 
             cancellationTokenSource.Dispose();
+            work = null;
         }
+
     }
 }

@@ -71,9 +71,9 @@ namespace GodotPCKExplorer
             if (((DateTime.UtcNow - prev_time).TotalSeconds > 1) || (prev_progress != number && Math.Abs(number - prev_progress) >= 5))
             {
                 if (customPrefix != null)
-                    Log($"[Progress] {operation}: {customPrefix}{number}");
+                    Log($"[進度] {operation}：{customPrefix}{number}");
                 else
-                    Log($"[Progress] {operation}: {Math.Max(Math.Min(number, 100), 0)}%");
+                    Log($"[進度] {operation}：{Math.Max(Math.Min(number, 100), 0)}%");
 
                 prev_progress = number;
                 prev_time = DateTime.UtcNow;
@@ -82,7 +82,7 @@ namespace GodotPCKExplorer
 
         public virtual void LogProgress(string operation, string str)
         {
-            Log($"[Progress] {operation}: {str}");
+            Log($"[進度] {operation}：{str}");
         }
 
         public virtual void Log(string txt)
@@ -109,7 +109,7 @@ namespace GodotPCKExplorer
 
         public virtual void Log(Exception ex)
         {
-            Log($"[!] {ex.GetType().Name}:\n{ex.Message}\nStackTrace:\n{ex.StackTrace}");
+            Log($"[!] {ex.GetType().Name}：\n{ex.Message}\n堆疊追蹤：\n{ex.StackTrace}");
         }
 
         public virtual PCKDialogResult ShowMessage(string text, string title, MessageType messageType = MessageType.None, PCKMessageBoxButtons boxButtons = PCKMessageBoxButtons.OK)

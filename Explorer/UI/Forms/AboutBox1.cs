@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Reflection;
 
 namespace GodotPCKExplorer.UI
@@ -11,9 +11,9 @@ namespace GodotPCKExplorer.UI
 
             Icon = Properties.Resources.icon;
 
-            this.Text = String.Format("About {0}", AssemblyTitle);
+            this.Text = String.Format("關於 {0}", AssemblyTitle);
             this.labelProductName.Text = AssemblyProduct;
-            this.labelVersion.Text = String.Format("Version {0}", AssemblyVersion);
+            this.labelVersion.Text = String.Format("版本 {0}", AssemblyVersion);
             this.labelCopyright.Text = AssemblyCopyright;
             this.labelCompanyName.Text = AssemblyCompany;
             this.textBoxDescription.Text = AssemblyDescription.Trim();

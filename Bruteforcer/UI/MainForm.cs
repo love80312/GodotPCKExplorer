@@ -1,4 +1,4 @@
-﻿using GodotPCKExplorer;
+using GodotPCKExplorer;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Media;
@@ -31,8 +31,8 @@ namespace PCKBruteforcer.UI
             PCKActions.Init(progress);
             browse_buttons.AddRange(new Control[] { btn_exe, btn_pck, tb_exe, tb_pck, cb_inMemory, nud_threads, nud_from, nud_to });
 
-            nud_threads.Maximum = Environment.ProcessorCount;
-            nud_threads.Value = Environment.ProcessorCount - 1;
+            nud_threads.Maximum = Math.Max(Environment.ProcessorCount, 1);
+            nud_threads.Value = Math.Max(Environment.ProcessorCount - 1, 1);
         }
 
         void SetControlsEnabled(bool enabled)
@@ -102,7 +102,7 @@ namespace PCKBruteforcer.UI
             {
                 if (!File.Exists(tb_exe.Text))
                 {
-                    tb_result.Text = "You need to specify the path to the .exe file";
+                    tb_result.Text = "請指定 .exe 檔案路徑。";
                     return;
                 }
 
@@ -118,7 +118,7 @@ namespace PCKBruteforcer.UI
 
                     if (!is_embeded)
                     {
-                        tb_result.Text = "You need to specify the path to the .pck file";
+                        tb_result.Text = "請指定 .pck 檔案路徑。";
                         return;
                     }
                 }
@@ -126,7 +126,7 @@ namespace PCKBruteforcer.UI
                 var dist = (long)(nud_to.Value - nud_from.Value);
                 if (dist < 0)
                 {
-                    tb_result.Text = "The end address cannot be less than the start address";
+                    tb_result.Text = "結束位址不可小於起始位址。";
                     return;
                 }
 
@@ -137,7 +137,7 @@ namespace PCKBruteforcer.UI
                 }
 
                 tb_result.Text = "";
-                btn_start.Text = "Cancel";
+                btn_start.Text = "取消";
 
                 SetControlsEnabled(false);
                 CreateProgressBars(threads);
@@ -155,7 +155,15 @@ namespace PCKBruteforcer.UI
                         finished_cb: Finished
                         );
 
-                bgTask = Task.Run(() => bruteforcer.Start(tb_exe.Text, tb_pck.Text, (long)nud_from.Value, (long)nud_to.Value, threads, cb_inMemory.Checked, cancellationToken));
+                // Read WinForms controls on the UI thread; the worker must not access controls directly.
+                string exePath = tb_exe.Text;
+                string pckPath = tb_pck.Text;
+                long startAddress = (long)nud_from.Value;
+                long endAddress = (long)nud_to.Value;
+                bool loadInMemory = cb_inMemory.Checked;
+                var tokenSource = cancellationToken ?? throw new InvalidOperationException("尚未初始化取消權杖來源。");
+                var worker = bruteforcer ?? throw new InvalidOperationException("尚未初始化金鑰搜尋工作物件。");
+                bgTask = Task.Run(() => worker.Start(exePath, pckPath, startAddress, endAddress, threads, loadInMemory, tokenSource));
             }
             else
             {
@@ -250,7 +258,7 @@ namespace PCKBruteforcer.UI
             cancellationToken = null;
             bruteforcer = null;
 
-            btn_start.Text = "Try to get the key";
+            btn_start.Text = "開始搜尋金鑰";
         }
 
         void SafeCall(Action action)
@@ -284,9 +292,9 @@ namespace PCKBruteforcer.UI
         {
             SafeCall(() =>
             {
-                l_estimatedTime.Text = $"Estimated: {(data.RemainingTime + data.ElapsedTime):hh\\:mm\\:ss}";
-                l_remaningTime.Text = $"Remaining: {data.RemainingTime:hh\\:mm\\:ss}";
-                l_elapsedTime.Text = $"Elapsed: {data.ElapsedTime:hh\\:mm\\:ss}";
+                l_estimatedTime.Text = $"預估時間：{(data.RemainingTime + data.ElapsedTime):hh\\:mm\\:ss}";
+                l_remaningTime.Text = $"剩餘時間：{data.RemainingTime:hh\\:mm\\:ss}";
+                l_elapsedTime.Text = $"已經過：{data.ElapsedTime:hh\\:mm\\:ss}";
                 l_percents.Text = $"{data.ProgressPercent:F2}%";
 
                 for (int idx = 0; idx < progressBars.Count; idx++)

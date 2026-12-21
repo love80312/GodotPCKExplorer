@@ -1,4 +1,4 @@
-using GodotPCKExplorer.GlobalShared;
+﻿using GodotPCKExplorer.GlobalShared;
 
 namespace GodotPCKExplorer.UI
 {
@@ -58,9 +58,9 @@ namespace GodotPCKExplorer.UI
 
             searchText.KeyDown += new KeyEventHandler(searchText_KeyDown);
 
-            versionCheckerGitHub.VersionSkippedByUser += (s, e) =>
+            versionCheckerGitHub.Version已略過ByUser += (s, e) =>
             {
-                GUIConfig.Instance.SkipVersion = e.SkippedVersion.ToString();
+                GUIConfig.Instance.SkipVersion = e.已略過Version.ToString();
                 GUIConfig.Instance.Save();
             };
 
@@ -121,33 +121,33 @@ namespace GodotPCKExplorer.UI
             switch (type)
             {
                 case VersionCheckerGitHub.MSGType.InfoUpdateAvailable:
-                    text = $"Current version: {customData["current_version"]}\nNew version: {customData["new_version"]}\nWould you like to go to the download page?\n\nSelect \"No\" to skip this version.";
-                    caption = $"A new version of {GlobalConstants.ProjectName} is available";
+                    text = $"目前版本：{customData["current_version"]}\n新版本：{customData["new_version"]}\n要前往下載頁面嗎？\n\n選擇「否」可略過此版本。";
+                    caption = $"{GlobalConstants.ProjectName} 有新版本可供下載";
                     msg_type = MessageType.Info;
                     buttons = MessageBoxButtons.YesNoCancel;
                     break;
                 case VersionCheckerGitHub.MSGType.InfoUsingLatestVersion:
-                    text = $"You are using the latest version: {customData["current_version"]}";
+                    text = $"目前已是最新版本：{customData["current_version"]}";
                     msg_type = MessageType.Info;
                     break;
-                case VersionCheckerGitHub.MSGType.FailedToRequestInfo:
-                    text = $"Failed to request info about the new version.\n{ex?.Message}";
-                    caption = $"Error";
+                case VersionCheckerGitHub.MSGType.失敗ToRequestInfo:
+                    text = $"無法取得新版本資訊。\n{ex?.Message}";
+                    caption = "錯誤";
                     msg_type = MessageType.Error;
                     break;
-                case VersionCheckerGitHub.MSGType.FailedToGetInfo:
-                    text = $"Failed to get info about the new version.\nCode: {customData["respose"]}";
-                    caption = $"Error";
+                case VersionCheckerGitHub.MSGType.失敗ToGetInfo:
+                    text = $"無法取得新版本資訊。\n狀態碼：{customData["respose"]}";
+                    caption = "錯誤";
                     msg_type = MessageType.Error;
                     break;
-                case VersionCheckerGitHub.MSGType.FailedToProcessData:
-                    text = $"Failed to check for update.\n{ex?.Message}";
-                    caption = $"Error";
+                case VersionCheckerGitHub.MSGType.失敗ToProcessData:
+                    text = $"檢查更新時發生錯誤。\n{ex?.Message}";
+                    caption = "錯誤";
                     msg_type = MessageType.Error;
                     break;
-                case VersionCheckerGitHub.MSGType.FailedAlreadyRequesting:
-                    text = $"Failed to request data. Already requesting.";
-                    caption = $"Error";
+                case VersionCheckerGitHub.MSGType.失敗AlreadyRequesting:
+                    text = $"無法提出請求：目前已有另一個請求正在執行。";
+                    caption = "錯誤";
                     msg_type = MessageType.Error;
                     break;
             }
@@ -171,12 +171,12 @@ namespace GodotPCKExplorer.UI
         {
             if (ShellIntegration.IsRegistered())
             {
-                registerProgram_ToolStripMenuItem.Text = "Unregister the program in Explorer";
+                registerProgram_ToolStripMenuItem.Text = "從檔案總管取消註冊";
                 registerProgram_ToolStripMenuItem.Checked = true;
             }
             else
             {
-                registerProgram_ToolStripMenuItem.Text = "Register the program to open PCK in Explorer";
+                registerProgram_ToolStripMenuItem.Text = "在檔案總管註冊 PCK 開啟功能";
                 registerProgram_ToolStripMenuItem.Checked = false;
             }
         }
@@ -189,13 +189,13 @@ namespace GodotPCKExplorer.UI
                 if (pckReader.IsEncryptedIndex != pckReader.IsEncryptedFiles)
                 {
                     if (pckReader.IsEncryptedIndex)
-                        enc_text = "Encrypted Index";
+                        enc_text = "索引已加密";
                     else
-                        enc_text = "Encrypted Files";
+                        enc_text = "檔案已加密";
                 }
                 else
                 {
-                    enc_text = "Encrypted";
+                    enc_text = "已加密";
                 }
             }
             if (enc_text != "")
@@ -203,12 +203,10 @@ namespace GodotPCKExplorer.UI
             return enc_text;
         }
 
-        PCKReaderEncryptionKeyResult GetEncryptionKey(string? path = null)
+        PCKReaderEncryptionKeyResult GetEncryptionKey()
         {
             PCKReaderEncryptionKeyResult res = new();
-            RecentFiles? item = GUIConfig.Instance.MainFormRecentOpenedFiles.FirstOrDefault((i) => i.Path == path);
-
-            using var d = new OpenWithPCKEncryption(item?.EncryptionKey ?? "");
+            using var d = new OpenWithPCKEncryption();
             var dlg_res = d.ShowDialog(this);
 
             if (dlg_res == DialogResult.Cancel)
@@ -236,7 +234,7 @@ namespace GodotPCKExplorer.UI
             }
         }
 
-        void UpdateRecentList(string? path = null, bool remove = false, bool isEncrypted = false, bool updateKey = false, string? encryptionKey = null)
+        void UpdateRecentList(string? path = null, bool remove = false, bool isEncrypted = false)
         {
             if (path != null)
             {
@@ -250,16 +248,12 @@ namespace GodotPCKExplorer.UI
                     {
                         item.IsEncrypted = isEncrypted;
 
-                        // Override only if not null
-                        if (updateKey)
-                            item.EncryptionKey = encryptionKey ?? "";
-
                         list.Remove(item);
                         list.Insert(0, item);
                     }
                     else
                     {
-                        list.Insert(0, new RecentFiles(path, isEncrypted, encryptionKey ?? ""));
+                        list.Insert(0, new RecentFiles(path, isEncrypted));
                         while (list.Count > 16)
                             list.RemoveAt(list.Count - 1);
                     }
@@ -284,7 +278,7 @@ namespace GodotPCKExplorer.UI
                 foreach (var f in GUIConfig.Instance.MainFormRecentOpenedFiles)
                 {
                     recentToolStripMenuItem.DropDownItems.Add(
-                        new ToolStripButton(f.IsEncrypted ? f.Path + " 🔑" : f.Path, null, (s, e) => OpenFile(f.Path, f.EncryptionKey)) { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft });
+                        new ToolStripButton(f.IsEncrypted ? f.Path + " 🔑" : f.Path, null, (s, e) => OpenFile(f.Path)) { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft });
                 }
             }
             else
@@ -310,8 +304,9 @@ namespace GodotPCKExplorer.UI
                 }
                 else
                 {
-                    var res = GetEncryptionKey(path);
+                    var res = GetEncryptionKey();
                     encryption_key = res.Key;
+                    enc_dialog_canceled = res.IsCancelled;
                     return res;
                 }
             }
@@ -319,7 +314,7 @@ namespace GodotPCKExplorer.UI
             if (pckReader.OpenFile(path, getEncryptionKey: () => InvokeRequired ? Invoke(get_enc_key) : get_enc_key()))
             {
                 var enc_text = GetEncryptionStatusString();
-                Text = $"\"{Utils.GetShortPath(pckReader.PackPath, 50)}\" Pack version: {pckReader.PCK_Version.Pack}. Godot Version: {pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}{enc_text}";
+                Text = $"\"{Utils.GetShortPath(pckReader.PackPath, 50)}\" 封裝版本：{pckReader.PCK_Version.Pack}. Godot 版本：{pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}{enc_text}";
 
                 TotalOpenedSize = 0;
 
@@ -332,7 +327,7 @@ namespace GodotPCKExplorer.UI
                 extractToolStripMenuItem.Enabled = true;
 
                 GUIConfig.Instance.Save();
-                UpdateRecentList(path, false, pckReader.IsEncrypted, encryption_key != null, encryption_key);
+                UpdateRecentList(path, false, pckReader.IsEncrypted);
                 UpdateStatuStrip();
                 UpdateListOfPCKContent();
             }
@@ -403,13 +398,13 @@ namespace GodotPCKExplorer.UI
                 }
 
                 var enc_text = GetEncryptionStatusString();
-                tssl_version_and_stats.Text = $"Version: {pckReader.PCK_Version.Pack} {pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}" +
-                    $" Files count: {pckReader.Files.Count}" +
-                    $" Total size: {Utils.SizeSuffix(TotalOpenedSize)}" +
+                tssl_version_and_stats.Text = $"版本：{pckReader.PCK_Version.Pack} {pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}" +
+                    $" 檔案數量：{pckReader.Files.Count}" +
+                    $" 總大小：{Utils.SizeSuffix(TotalOpenedSize)}" +
                     enc_text;
 
                 if (dataGridView1.SelectedRows.Count > 0)
-                    tssl_selected_size.Text = $"Selected: {dataGridView1.SelectedRows.Count} Size: {Utils.SizeSuffix(size)}";
+                    tssl_selected_size.Text = $"已選取：{dataGridView1.SelectedRows.Count} 個，大小：{Utils.SizeSuffix(size)}";
                 else
                     tssl_selected_size.Text = "";
             }
@@ -494,30 +489,30 @@ namespace GodotPCKExplorer.UI
                     folder: fbd_extract_folder.SelectedPath,
                     overwriteExisting: overwriteExported.Checked,
                     checkMD5: GUIConfig.Instance.ExtractCheckMD5,
-                    getEncryptionKey: () => InvokeRequired ? Invoke(() => GetEncryptionKey(path)) : GetEncryptionKey(path),
+                    getEncryptionKey: () => InvokeRequired ? Invoke(() => GetEncryptionKey()) : GetEncryptionKey(),
                     noKeyMode: GUIConfig.Instance.ExtractIfNoEncryptionKeyMode,
                     cancellationToken: t);
             }, this);
 
             if (failedFiles.Count > 0)
             {
-                string failed = "Failed";
+                string failed = "失敗";
                 if (extract_result)
                 {
                     switch (GUIConfig.Instance.ExtractIfNoEncryptionKeyMode)
                     {
                         case PCKExtractNoEncryptionKeyMode.Skip:
-                            failed = "Skipped";
+                            failed = "已略過";
                             break;
                         case PCKExtractNoEncryptionKeyMode.AsIs:
-                            failed = "Extracted As Is";
+                            failed = "已原樣解壓";
                             break;
                     }
                 }
-                Program.ShowMessage($"Not all files have been extracted.\nExtracted: {extractedFiles.Count}\n{failed}: {failedFiles.Count}", "Extraction result", MessageType.Info);
+                Program.ShowMessage($"部分檔案未能解壓。\n已解壓：{extractedFiles.Count}\n{failed}：{failedFiles.Count}", "解壓結果", MessageType.Info);
             }
 
-            UpdateRecentList(path, false, pckReader.IsEncrypted, true, PCKUtils.ByteArrayToHexString(pckReader.ReceivedEncryptionKey));
+            UpdateRecentList(path, false, pckReader.IsEncrypted);
         }
 
         private void packFolderToolStripMenuItem_Click(object? sender, EventArgs e)
@@ -645,7 +640,7 @@ namespace GodotPCKExplorer.UI
             }
             else
             {
-                throw new NotImplementedException("Invalid mode index!");
+                throw new NotImplementedException("不支援的模式索引。");
             }
         }
 
@@ -661,7 +656,7 @@ namespace GodotPCKExplorer.UI
                     }
                     else if (!pck.PCK_Embedded)
                     {
-                        Program.ShowMessage("The selected file must contain an embedded '.pck' file", "Error", MessageType.Error);
+                        Program.ShowMessage("所選檔案必須包含內嵌的 .pck 檔案", "錯誤", MessageType.Error);
                         return;
                     }
                 }
@@ -686,12 +681,12 @@ namespace GodotPCKExplorer.UI
                     }
                     else if (!pck.PCK_Embedded)
                     {
-                        Program.ShowMessage("The selected file must contain an embedded '.pck' file", "Error", MessageType.Error);
+                        Program.ShowMessage("所選檔案必須包含內嵌的 .pck 檔案", "錯誤", MessageType.Error);
                         return;
                     }
                 }
 
-                sfd_split_new_file.Filter = $"Original file extension|*{Path.GetExtension(ofd_split_exe_open.FileName)}|All Files|*.*";
+                sfd_split_new_file.Filter = $"原始檔案副檔名|*{Path.GetExtension(ofd_split_exe_open.FileName)}|所有檔案|*.*";
                 if (sfd_split_new_file.ShowDialog(this) == DialogResult.OK)
                 {
                     Program.DoTaskWithProgressBar((t) => PCKActions.Split(ofd_split_exe_open.FileName, sfd_split_new_file.FileName, cancellationToken: t),

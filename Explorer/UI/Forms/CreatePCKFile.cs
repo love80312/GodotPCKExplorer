@@ -97,19 +97,19 @@ namespace GodotPCKExplorer.UI
             {
                 PCKReaderEncryptionKeyResult getEncKey()
                 {
-                    return new PCKReaderEncryptionKeyResult() { Key = GUIConfig.Instance.PackEncryptionKey ?? "" };
+                    return new PCKReaderEncryptionKeyResult() { Key = GUIConfig.PackEncryptionKey ?? "" };
                 }
 
                 if (File.Exists(tb_patch_target.Text))
                 {
                     if (!pckReader.OpenFile(tb_patch_target.Text, getEncryptionKey: getEncKey))
                     {
-                        Program.ShowMessage("The PCK file for patching could not be opened.\nIf it contains encrypted data, then specify the encryption key in the \"Encryption Setting\" menu.", "Error", MessageType.Error);
+                        Program.ShowMessage("無法開啟要修補的 PCK 檔案。\n若檔案包含加密資料，請在「加密設定」中輸入加密金鑰。", "錯誤", MessageType.Error);
                     }
                 }
                 else
                 {
-                    Program.ShowMessage("The PCK file for patching does not exist.", "Error", MessageType.Error);
+                    Program.ShowMessage("要修補的 PCK 檔案不存在。", "錯誤", MessageType.Error);
                 }
             }
             else
@@ -171,8 +171,8 @@ namespace GodotPCKExplorer.UI
                 size += f.Size;
             }
 
-            l_total_size.Text = $"Total size: ~{Utils.SizeSuffix(size)}";
-            l_total_count.Text = $"Files count: {filesToPack.Count}";
+            l_total_size.Text = $"總大小：約{Utils.SizeSuffix(size)}";
+            l_total_count.Text = $"檔案數量： {filesToPack.Count}";
         }
 
         void UpdateTableContent()
@@ -313,7 +313,7 @@ namespace GodotPCKExplorer.UI
                             ver.ToString(),
                             (uint)nud_alignment.Value,
                             cb_embed.Checked,
-                            GUIConfig.Instance.PackEncryptionKey,
+                            GUIConfig.PackEncryptionKey,
                             GUIConfig.Instance.PackEncryptIndex,
                             t
                             );

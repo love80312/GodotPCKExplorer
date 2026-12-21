@@ -121,20 +121,20 @@
     <value>17, 17</value>
   </metadata>
   <data name="packFolderToolStripMenuItem.ToolTipText" xml:space="preserve">
-    <value>Create a new '.pck' file or embed it into another file
-1. Select the folder whose contents you want to pack
-2. Check the list of found files
-3. Specify the target version of the package
-4. Select whether you want to embed a new package in an existing file
-5. Click the "Create" button and select the path to the file</value>
+    <value>建立新的 PCK 檔案，或將 PCK 嵌入其他檔案
+1. 選擇要封裝內容的資料夾
+2. 檢查找到的檔案清單
+3. 指定封裝版本
+4. 選擇是否要將新封裝嵌入現有檔案
+5. 按一下「建立」，再選擇檔案儲存位置</value>
   </data>
   <data name="searchText.ToolTipText" xml:space="preserve">
-    <value>Examples:
-player - find all names containing "player"
-*player* - find all names containing "player"
-res://.import/* - find everything inside the .import folder
-*.png.import - find all import files for png's
-*/???.png.import - find all png.import's with a name of 3 characters.</value>
+    <value>範例：
+player - 搜尋名稱包含「player」的項目
+*player* - 搜尋名稱包含「player」的項目
+res://.import/* - 搜尋 .import 資料夾中的所有項目
+*.png.import - 搜尋所有 PNG 匯入檔
+*/???.png.import - 搜尋檔名為 3 個字元的 PNG 匯入檔</value>
   </data>
   <metadata name="ofd_open_pack.TrayLocation" type="System.Drawing.Point, System.Drawing, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a">
     <value>132, 17</value>

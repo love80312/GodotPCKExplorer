@@ -10,11 +10,11 @@ namespace GodotPCKExplorer.UI
         const string PckFile = ".pck";
         const string PckApp = "GodotPCKExplorer";
 
-        const string PckExtractCommandName = "Extract Godot .pck file here";
+        const string PckExtractCommandName = "在此處解壓 Godot .pck 檔案";
         const string PckExtractCommandCodeName = "extract";
         const string PckExtractCMDArgs = "-e \"%1\" \"%1_extracted\"";
 
-        const string PckOpenCommandName = "Open Godot .pck file";
+        const string PckOpenCommandName = "開啟 Godot .pck 檔案";
         const string PckOpenCommandCodeName = "open";
         const string PckOpenCMDArgs = "-o \"%1\"";
 
@@ -26,12 +26,12 @@ namespace GodotPCKExplorer.UI
             {
                 ContextMenuRegistrator.RegisterContexMenuCommand(RegistryBranch.CURRENT_USER, AppPath, PckApp, PckOpenCommandName, PckOpenCommandCodeName, PckFile, PckOpenCMDArgs);
                 ContextMenuRegistrator.RegisterContexMenuCommand(RegistryBranch.CURRENT_USER, AppPath, PckApp, PckExtractCommandName, PckExtractCommandCodeName, PckFile, PckExtractCMDArgs);
-                ContextMenuRegistrator.RegisterContexMenuNameForApp(RegistryBranch.CURRENT_USER, PckApp, "Godot Engine PCK");
-                MessageBox.Show("Successful registered .pck files");
+                ContextMenuRegistrator.RegisterContexMenuNameForApp(RegistryBranch.CURRENT_USER, PckApp, "Godot 引擎 PCK 檔案");
+                MessageBox.Show("已成功註冊 .pck 檔案。", "完成");
             }
             catch (Exception ex)
             {
-                MessageBox.Show(ex.Message, "Error");
+                MessageBox.Show(ex.Message, "錯誤");
             }
         }
 
@@ -40,7 +40,7 @@ namespace GodotPCKExplorer.UI
             RemoveKey(BasePath, PckApp);
             RemoveKey(BasePath, PckFile);
 
-            MessageBox.Show("Successful unregistered .pck files");
+            MessageBox.Show("已成功取消註冊 .pck 檔案。", "完成");
         }
 
         public static bool IsRegistered()

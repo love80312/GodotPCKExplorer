@@ -1,4 +1,4 @@
-namespace GodotPCKExplorer.UI
+﻿namespace GodotPCKExplorer.UI
 {
     partial class CreatePCKFile
     {
@@ -94,7 +94,7 @@ namespace GodotPCKExplorer.UI
             // 
             filePath.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
             filePath.FillWeight = 85F;
-            filePath.HeaderText = "File Path";
+            filePath.HeaderText = "檔案路徑";
             filePath.Name = "filePath";
             filePath.ReadOnly = true;
             // 
@@ -103,7 +103,7 @@ namespace GodotPCKExplorer.UI
             size.AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells;
             dataGridViewCellStyle1.Alignment = DataGridViewContentAlignment.MiddleRight;
             size.DefaultCellStyle = dataGridViewCellStyle1;
-            size.HeaderText = "Size";
+            size.HeaderText = "大小";
             size.Name = "size";
             size.ReadOnly = true;
             size.Width = 52;
@@ -114,7 +114,7 @@ namespace GodotPCKExplorer.UI
             dataGridViewCellStyle2.Alignment = DataGridViewContentAlignment.MiddleCenter;
             dataGridViewCellStyle2.Font = new Font("Microsoft Sans Serif", 8.25F, FontStyle.Bold, GraphicsUnit.Point, 204);
             patch.DefaultCellStyle = dataGridViewCellStyle2;
-            patch.HeaderText = "Patch";
+            patch.HeaderText = "修補";
             patch.MaxInputLength = 1;
             patch.MinimumWidth = 30;
             patch.Name = "patch";
@@ -126,7 +126,7 @@ namespace GodotPCKExplorer.UI
             dataGridViewCellStyle3.Alignment = DataGridViewContentAlignment.MiddleCenter;
             dataGridViewCellStyle3.Font = new Font("Microsoft Sans Serif", 9.75F, FontStyle.Bold, GraphicsUnit.Point, 204);
             removal.DefaultCellStyle = dataGridViewCellStyle3;
-            removal.HeaderText = "Removal";
+            removal.HeaderText = "移除";
             removal.MaxInputLength = 1;
             removal.MinimumWidth = 30;
             removal.Name = "removal";
@@ -141,7 +141,7 @@ namespace GodotPCKExplorer.UI
             btn_create.Name = "btn_create";
             btn_create.Size = new Size(88, 79);
             btn_create.TabIndex = 1;
-            btn_create.Text = "Pack";
+            btn_create.Text = "封裝";
             btn_create.UseVisualStyleBackColor = true;
             btn_create.Click += btn_create_Click;
             // 
@@ -154,13 +154,13 @@ namespace GodotPCKExplorer.UI
             l_total_size.Name = "l_total_size";
             l_total_size.Size = new Size(55, 15);
             l_total_size.TabIndex = 2;
-            l_total_size.Text = "Total Size";
+            l_total_size.Text = "總大小";
             // 
             // sfd_save_pack
             // 
             sfd_save_pack.DefaultExt = "pck";
-            sfd_save_pack.Filter = "Godot PCK|*.pck";
-            sfd_save_pack.Title = "Select the path to the new '.pck' file";
+            sfd_save_pack.Filter = "Godot PCK 封裝檔|*.pck";
+            sfd_save_pack.Title = "選擇新 PCK 檔案的儲存位置";
             // 
             // label1
             // 
@@ -171,7 +171,7 @@ namespace GodotPCKExplorer.UI
             label1.Name = "label1";
             label1.Size = new Size(330, 15);
             label1.TabIndex = 7;
-            label1.Text = "Godot PCK version and Godot version(major, minor, revision)";
+            label1.Text = "PCK／Godot 版本（主、次、修訂）";
             // 
             // label2
             // 
@@ -181,7 +181,7 @@ namespace GodotPCKExplorer.UI
             label2.Name = "label2";
             label2.Size = new Size(632, 15);
             label2.TabIndex = 13;
-            label2.Text = "*You can delete files from the table by selecting them and pressing Delete. To select several separate rows, hold Control";
+            label2.Text = "選取表格項目後按 Delete 可移除；按住 Ctrl 可多選。";
             // 
             // cb_embed
             // 
@@ -193,12 +193,12 @@ namespace GodotPCKExplorer.UI
             cb_embed.Name = "cb_embed";
             cb_embed.Size = new Size(191, 19);
             cb_embed.TabIndex = 14;
-            cb_embed.Text = "Embed .pck into executable file";
+            cb_embed.Text = "將 PCK 嵌入執行檔";
             cb_embed.UseVisualStyleBackColor = true;
             // 
             // ofd_pack_into
             // 
-            ofd_pack_into.Title = "Select the file to embed the package into";
+            ofd_pack_into.Title = "選擇要嵌入 PCK 的檔案";
             // 
             // tb_folder_path
             // 
@@ -218,7 +218,7 @@ namespace GodotPCKExplorer.UI
             label3.Name = "label3";
             label3.Size = new Size(144, 15);
             label3.TabIndex = 16;
-            label3.Text = "Path to the folder to pack:";
+            label3.Text = "要封裝的資料夾：";
             // 
             // btn_browse
             // 
@@ -228,7 +228,7 @@ namespace GodotPCKExplorer.UI
             btn_browse.Name = "btn_browse";
             btn_browse.Size = new Size(88, 23);
             btn_browse.TabIndex = 17;
-            btn_browse.Text = "Browse...";
+            btn_browse.Text = "瀏覽...";
             btn_browse.UseVisualStyleBackColor = true;
             btn_browse.Click += btn_browse_Click;
             // 
@@ -244,7 +244,7 @@ namespace GodotPCKExplorer.UI
             btn_refresh.Name = "btn_refresh";
             btn_refresh.Size = new Size(88, 23);
             btn_refresh.TabIndex = 18;
-            btn_refresh.Text = "Refresh List";
+            btn_refresh.Text = "重新整理";
             btn_refresh.UseVisualStyleBackColor = true;
             btn_refresh.Click += btn_refresh_Click;
             // 
@@ -256,7 +256,7 @@ namespace GodotPCKExplorer.UI
             btn_filter.Name = "btn_filter";
             btn_filter.Size = new Size(88, 23);
             btn_filter.TabIndex = 18;
-            btn_filter.Text = "Filter";
+            btn_filter.Text = "篩選";
             btn_filter.UseVisualStyleBackColor = true;
             btn_filter.Click += btn_filter_Click;
             // 
@@ -283,12 +283,12 @@ namespace GodotPCKExplorer.UI
             l_total_count.Name = "l_total_count";
             l_total_count.Size = new Size(66, 15);
             l_total_count.TabIndex = 22;
-            l_total_count.Text = "Files Count";
+            l_total_count.Text = "檔案數量";
             // 
             // searchText
             // 
             searchText.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            searchText.CueBanner = "Filter text (? and * allowed)";
+            searchText.CueBanner = "篩選文字（可使用 ? 和 *）";
             searchText.Location = new Point(487, 36);
             searchText.Margin = new Padding(2, 3, 0, 3);
             searchText.Name = "searchText";
@@ -306,7 +306,7 @@ namespace GodotPCKExplorer.UI
             btn_clearFilter.Size = new Size(19, 23);
             btn_clearFilter.TabIndex = 29;
             btn_clearFilter.Text = "X";
-            toolTip1.SetToolTip(btn_clearFilter, "Clear filter");
+            toolTip1.SetToolTip(btn_clearFilter, "清除篩選");
             btn_clearFilter.UseVisualStyleBackColor = true;
             btn_clearFilter.Click += btn_clearFilter_Click;
             // 
@@ -320,8 +320,8 @@ namespace GodotPCKExplorer.UI
             cb_enable_encryption.Name = "cb_enable_encryption";
             cb_enable_encryption.Size = new Size(121, 19);
             cb_enable_encryption.TabIndex = 28;
-            cb_enable_encryption.Text = "Enable encryption";
-            toolTip1.SetToolTip(cb_enable_encryption, "When patching, encryption is applied only to files that will be added to the PCK, and not copied from another Pack.");
+            cb_enable_encryption.Text = "啟用加密";
+            toolTip1.SetToolTip(cb_enable_encryption, "修補時只會加密新增至 PCK 的檔案，不會重新加密從來源 PCK 複製的檔案。");
             cb_enable_encryption.UseVisualStyleBackColor = true;
             // 
             // nud_alignment
@@ -344,7 +344,7 @@ namespace GodotPCKExplorer.UI
             label4.Name = "label4";
             label4.Size = new Size(194, 15);
             label4.TabIndex = 24;
-            label4.Text = "Alignment between files inside PCK";
+            label4.Text = "PCK 檔案資料對齊方式";
             // 
             // btn_generate_key
             // 
@@ -354,7 +354,7 @@ namespace GodotPCKExplorer.UI
             btn_generate_key.Name = "btn_generate_key";
             btn_generate_key.Size = new Size(96, 27);
             btn_generate_key.TabIndex = 27;
-            btn_generate_key.Text = "Encryption";
+            btn_generate_key.Text = "加密設定";
             btn_generate_key.UseVisualStyleBackColor = true;
             btn_generate_key.Click += btn_generate_key_Click;
             // 
@@ -368,7 +368,7 @@ namespace GodotPCKExplorer.UI
             cb_packFiltered.Name = "cb_packFiltered";
             cb_packFiltered.Size = new Size(117, 19);
             cb_packFiltered.TabIndex = 28;
-            cb_packFiltered.Text = "Pack only filtered";
+            cb_packFiltered.Text = "僅封裝篩選結果";
             cb_packFiltered.UseVisualStyleBackColor = true;
             // 
             // cb_previewPaths
@@ -381,7 +381,7 @@ namespace GodotPCKExplorer.UI
             cb_previewPaths.Name = "cb_previewPaths";
             cb_previewPaths.Size = new Size(99, 19);
             cb_previewPaths.TabIndex = 28;
-            cb_previewPaths.Text = "Preview paths";
+            cb_previewPaths.Text = "預覽封裝路徑";
             cb_previewPaths.UseVisualStyleBackColor = true;
             // 
             // label5
@@ -392,7 +392,7 @@ namespace GodotPCKExplorer.UI
             label5.Name = "label5";
             label5.Size = new Size(108, 15);
             label5.TabIndex = 16;
-            label5.Text = "Path prefix in pack:";
+            label5.Text = "封裝路徑前綴：";
             // 
             // tb_prefix
             // 
@@ -413,7 +413,7 @@ namespace GodotPCKExplorer.UI
             label6.Name = "label6";
             label6.Size = new Size(57, 15);
             label6.TabIndex = 31;
-            label6.Text = "Patching:";
+            label6.Text = "修補：";
             // 
             // tb_patch_target
             // 
@@ -434,7 +434,7 @@ namespace GodotPCKExplorer.UI
             cb_enable_patching.Name = "cb_enable_patching";
             cb_enable_patching.Size = new Size(118, 19);
             cb_enable_patching.TabIndex = 34;
-            cb_enable_patching.Text = "Enabled patching";
+            cb_enable_patching.Text = "啟用修補";
             cb_enable_patching.UseVisualStyleBackColor = true;
             // 
             // btn_browse_patch_target
@@ -445,13 +445,13 @@ namespace GodotPCKExplorer.UI
             btn_browse_patch_target.Name = "btn_browse_patch_target";
             btn_browse_patch_target.Size = new Size(88, 23);
             btn_browse_patch_target.TabIndex = 17;
-            btn_browse_patch_target.Text = "Browse...";
+            btn_browse_patch_target.Text = "瀏覽...";
             btn_browse_patch_target.UseVisualStyleBackColor = true;
             btn_browse_patch_target.Click += btn_browse_patch_target_Click;
             // 
             // ofd_patch_target
             // 
-            ofd_patch_target.Title = "Select the file containing .pck";
+            ofd_patch_target.Title = "選取要套用修補的 PCK 檔案";
             // 
             // pckVersionSelector1
             // 
@@ -497,7 +497,7 @@ namespace GodotPCKExplorer.UI
             MinimumSize = new Size(866, 350);
             Name = "CreatePCKFile";
             StartPosition = FormStartPosition.CenterParent;
-            Text = "Pack or Embed folder";
+            Text = "封裝資料夾／嵌入 PCK";
             FormClosed += CreatePCKFile_FormClosed;
             Shown += CreatePCKFile_Shown;
             ((ISupportInitialize)dataGridView1).EndInit();

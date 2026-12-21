@@ -1,8 +1,9 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -43,40 +44,31 @@ namespace GodotPCKExplorer
 
         public PCKPackerRegularFile(string o_path, string base_path) : base("")
         {
-            OriginalPath = o_path.Replace('\\', '/');
+            OriginalPath = System.IO.Path.GetFullPath(o_path);
             originalSize = new FileInfo(OriginalPath).Length;
-
-            rootFolder = base_path.Replace('\\', '/');
-            if (!rootFolder.EndsWith('/'))
-            {
-                rootFolder += '/';
-            }
+            rootFolder = System.IO.Path.GetFullPath(base_path);
         }
 
         public void UpdateFileInfo(PCKVersion version, string prefix = "")
         {
             // added Removal flag in 4.4. file_access_pack.h:53 https://github.com/godotengine/godot/commit/d76fbb7a40c56fa4b10edc017dc33a2d668c5c0d
 
-            prefix = prefix.Replace("\\", "/");
-            var file_path = OriginalPath.Replace(rootFolder, "").Replace("\\", "/");
-            bool is_user = file_path.StartsWith(PCKUtils.PathPrefixUser);
+            prefix = prefix.Replace("\\", "/").Trim('/');
+            var file_path = System.IO.Path.GetRelativePath(rootFolder, OriginalPath).Replace('\\', '/');
+            if (file_path == ".." || file_path.StartsWith("../", StringComparison.Ordinal) || System.IO.Path.IsPathRooted(file_path))
+                throw new InvalidDataException("來源檔案位於所選封裝資料夾之外。");
 
-            // paths with user://
-            if (file_path.StartsWith(PCKUtils.PathExtractPrefixUser) || is_user)
-            {
-                Path = PCKUtils.PathPrefixUser + file_path.Replace(PCKUtils.PathExtractPrefixUser, "");
-            }
-            // regular paths with res://
+            bool is_user = file_path.StartsWith(PCKUtils.PathPrefixUser, StringComparison.Ordinal);
+            if (file_path.StartsWith(PCKUtils.PathExtractPrefixUser, StringComparison.Ordinal))
+                Path = PCKUtils.PathPrefixUser + file_path.Substring(PCKUtils.PathExtractPrefixUser.Length);
+            else if (is_user)
+                Path = file_path;
             else
-            {
-                Path = PCKUtils.GetResFilePathInPCK(prefix + file_path, version);
-            }
+                Path = PCKUtils.GetResFilePathInPCK(string.IsNullOrEmpty(prefix) ? file_path : prefix + "/" + file_path, version);
 
-            string file_name = System.IO.Path.GetFileName(Path);
-
-            if (file_name.Contains(PCKUtils.PathExtractTagRemoval))
+            if (Path.EndsWith(PCKUtils.PathExtractTagRemoval, StringComparison.Ordinal))
             {
-                Path = Path.Replace(PCKUtils.PathExtractTagRemoval, "");
+                Path = Path.Substring(0, Path.Length - PCKUtils.PathExtractTagRemoval.Length);
                 IsRemoval = true;
             }
             else
@@ -187,17 +179,25 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public static bool PackFiles(string outPck, bool embed, IEnumerable<PCKPackerFile> files, PCKVersion godotVersion, uint alignment = 16, byte[]? encKey = null, bool encryptIndex = false, CancellationToken? cancellationToken = null)
         {
+            if (files == null)
+                throw new ArgumentNullException(nameof(files));
+            List<PCKPackerFile> fileList = files.ToList();
+            files = fileList;
             var start_time = DateTime.UtcNow;
             byte[]? EncryptionKey = encKey;
 
-            const string baseOp = "Pack files";
+            const string baseOp = "封裝檔案";
             var op = baseOp;
 
-            if (!godotVersion.IsValid())
+            if (!PCKUtils.IsVersionInAllowedLimits(godotVersion))
             {
-                PCKActions.progress?.ShowMessage("Incorrect version is specified!", "Error", MessageType.Error);
+                PCKActions.progress?.ShowMessage($"不支援或不正確的 PCK 版本：{godotVersion}。", "錯誤", MessageType.Error);
                 return false;
             }
+
+            // Validate every virtual archive path before creating or replacing an output file.
+            foreach (var item in files)
+                PCKUtils.ValidatePCKVirtualPath(item.Path);
 
             bool encryptFiles = files.Any(f => f is PCKPackerRegularFile && f.IsEncrypted);
 
@@ -205,7 +205,7 @@ namespace GodotPCKExplorer
             {
                 if (EncryptionKey != null || encryptIndex || encryptFiles)
                 {
-                    PCKActions.progress?.ShowMessage("Encryption is not supported for PCK files for Godot 2 and 3 (pack version 0 and 1).", "Error", MessageType.Error);
+                    PCKActions.progress?.ShowMessage("Godot 2 與 Godot 3（PCK 格式版本 0、1）不支援 PCK 加密。", "錯誤", MessageType.Error);
                     return false;
                 }
             }
@@ -214,7 +214,7 @@ namespace GodotPCKExplorer
             {
                 if (!File.Exists(outPck))
                 {
-                    PCKActions.progress?.ShowMessage("Attempt to embed a package in a non-existent file", "Error", MessageType.Error);
+                    PCKActions.progress?.ShowMessage("無法將 PCK 嵌入不存在的檔案。", "錯誤", MessageType.Error);
                     return false;
                 }
                 else
@@ -223,31 +223,65 @@ namespace GodotPCKExplorer
                     if (pck.OpenFile(outPck, false) || pck.IsEncrypted)
                     {
                         pck.Close();
-                        PCKActions.progress?.ShowMessage("Attempt to embed a package in a file with an already embedded package or in a regular '.pck' file", "Error", MessageType.Error);
+                        PCKActions.progress?.ShowMessage("無法將 PCK 嵌入已包含 PCK 的檔案或一般 .pck 檔案。", "錯誤", MessageType.Error);
                         return false;
                     }
                 }
             }
 
-            if (EncryptionKey == null)
+            if (encryptIndex || encryptFiles)
             {
-                if (encryptIndex || encryptFiles)
+                if (EncryptionKey == null)
                 {
-                    PCKActions.progress?.ShowMessage("The encryption key is not specified, although the encryption mode is activated.", "Error", MessageType.Error);
+                    PCKActions.progress?.ShowMessage("已啟用加密，但尚未指定加密金鑰。", "錯誤", MessageType.Error);
+                    return false;
+                }
+                if (EncryptionKey.Length != 32)
+                {
+                    PCKActions.progress?.ShowMessage("AES-256 加密金鑰必須是 32 位元組。", "錯誤", MessageType.Error);
                     return false;
                 }
             }
 
+            string finalOutPck;
+            string? workingOutPck = null;
             try
             {
-                PCKActions.progress?.LogProgress(op, "Starting.");
-                PCKActions.progress?.LogProgress(op, $"Version: {godotVersion}");
-                PCKActions.progress?.LogProgress(op, $"Alignment: {alignment}");
+                finalOutPck = System.IO.Path.GetFullPath(outPck);
+                string? outputDirectory = System.IO.Path.GetDirectoryName(finalOutPck);
+                if (string.IsNullOrEmpty(outputDirectory))
+                    throw new ArgumentException("輸出檔案路徑沒有上層資料夾。", nameof(outPck));
+                Directory.CreateDirectory(outputDirectory);
+                workingOutPck = System.IO.Path.Combine(outputDirectory, ".godotpck-" + Guid.NewGuid().ToString("N") + ".tmp");
+
+                // Build into a sibling temporary file. For embedded PCKs, copy the original
+                // executable first so a failed operation can never delete or truncate it.
+                if (embed)
+                    File.Copy(finalOutPck, workingOutPck, false);
+                outPck = workingOutPck;
+            }
+            catch (Exception ex)
+            {
+                if (!string.IsNullOrEmpty(workingOutPck))
+                {
+                    try { if (File.Exists(workingOutPck)) File.Delete(workingOutPck); }
+                    catch (Exception cleanupException) { PCKActions.progress?.Log(cleanupException); }
+                }
+                PCKActions.progress?.ShowMessage(ex, MessageType.Error);
+                return false;
+            }
+
+            BinaryWriter? binWriter = null;
+            try
+            {
+                PCKActions.progress?.LogProgress(op, "正在開始。");
+                PCKActions.progress?.LogProgress(op, $"版本：{godotVersion}");
+                PCKActions.progress?.LogProgress(op, $"對齊方式：{alignment}");
                 if (encryptIndex || encryptFiles)
                 {
-                    PCKActions.progress?.LogProgress(op, $"Encryption key: {PCKUtils.ByteArrayToHexString(EncryptionKey)}");
-                    PCKActions.progress?.LogProgress(op, $"Encrypt Index: {encryptIndex}");
-                    PCKActions.progress?.LogProgress(op, $"Encrypt Files: {encryptFiles}");
+                    PCKActions.progress?.LogProgress(op, "已設定 32 位元組 AES-256 加密金鑰。");
+                    PCKActions.progress?.LogProgress(op, $"加密索引：{encryptIndex}");
+                    PCKActions.progress?.LogProgress(op, $"加密檔案：{encryptFiles}");
                 }
 
                 // delete if not embedding
@@ -265,7 +299,6 @@ namespace GodotPCKExplorer
                     }
                 }
 
-                BinaryWriter? binWriter = null;
                 try
                 {
                     binWriter = new BinaryWriter(File.Open(outPck, FileMode.OpenOrCreate, FileAccess.ReadWrite));
@@ -287,7 +320,7 @@ namespace GodotPCKExplorer
                     // Ensure embedded PCK starts at a 64-bit multiple
                     try
                     {
-                        PCKUtils.AddPadding(binWriter, binWriter.BaseStream.Position % 8);
+                        PCKUtils.AddPadding(binWriter, PCKUtils.GetPaddingToAlignment(binWriter.BaseStream.Position, 8));
                     }
                     catch (Exception ex)
                     {
@@ -302,7 +335,7 @@ namespace GodotPCKExplorer
 
                 try
                 {
-                    PCKActions.progress?.LogProgress(op, "Writing the PCK header");
+                    PCKActions.progress?.LogProgress(op, "正在寫入 PCK 標頭");
 
                     binWriter.Write(PCKUtils.PCK_MAGIC);
                     binWriter.Write(godotVersion.Pack);
@@ -320,7 +353,7 @@ namespace GodotPCKExplorer
                             pack_flags |= (int)PCKUtils.PCK_FLAG.DIR_ENCRYPTED;
 
                         // https://github.com/godotengine/godot/commit/7e65fd87253fecb630151bbc4c6ac31d5cfa01a0 4.3+
-                        if (embed && godotVersion.Major >= 4 && godotVersion.Minor >= 3)
+                        if (embed && (godotVersion.Major > 4 || (godotVersion.Major == 4 && godotVersion.Minor >= 3)))
                             pack_flags |= (int)PCKUtils.PCK_FLAG.REL_FILEBASE;
 
                         if (godotVersion.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4_5)
@@ -344,7 +377,7 @@ namespace GodotPCKExplorer
                     if (godotVersion.Pack < (int)PCKUtils.PACK_VERSION.Godot_4_5)
                     {
                         // write the files count
-                        binWriter.Write((int)files.Count());
+                        binWriter.Write((int)fileList.Count);
                         index_base_address = binWriter.BaseStream.Position;
                     }
                     else
@@ -369,14 +402,14 @@ namespace GodotPCKExplorer
                             Parallel.ForEach(files, (f) =>
                             {
                                 f.CalculateMD5();
-                                PCKActions.progress?.LogProgress(op, $"Calculated MD5: {f.Path}\n{PCKUtils.ByteArrayToHexString(f.MD5, " ")}");
+                                PCKActions.progress?.LogProgress(op, $"已計算 MD5：{f.Path}\n{PCKUtils.ByteArrayToHexString(f.MD5, " ")}");
                             });
                         }
 
                         if (!index_at_the_bottom)
-                            op = baseOp + ", writing an index";
+                            op = baseOp + "，正在寫入索引";
                         else
-                            op = baseOp + ", generating an index";
+                            op = baseOp + "，正在產生索引";
 
                         // write pck index
                         int file_idx = 0;
@@ -430,7 +463,7 @@ namespace GodotPCKExplorer
                                 index_writer.Write(flags);
                             }
 
-                            PCKActions.progress?.LogProgress(op, (int)(((double)file_idx / files.Count()) * 100));
+                            PCKActions.progress?.LogProgress(op, (int)(((double)file_idx / fileList.Count) * 100));
                         }
 
                         if (encryptIndex && !index_at_the_bottom)
@@ -465,8 +498,8 @@ namespace GodotPCKExplorer
                     }
 
                     // write actual files data
-                    PCKActions.progress?.LogProgress(op, "Writing the content of files");
-                    op = baseOp + ", writing file contents";
+                    PCKActions.progress?.LogProgress(op, "正在寫入檔案內容");
+                    op = baseOp + "，正在寫入檔案內容";
 
                     int count = 0;
                     foreach (var file in files)
@@ -482,7 +515,7 @@ namespace GodotPCKExplorer
 
                         if (file.IsRemoval)
                         {
-                            PCKActions.progress?.LogProgress(op, "- The file is marked as Removal. Skipping.");
+                            PCKActions.progress?.LogProgress(op, "- 此檔案已標記為移除項目，略過。");
                             continue;
                         }
 
@@ -558,13 +591,13 @@ namespace GodotPCKExplorer
                     // then it must be written after all other operations in order to properly handle file offsets
                     if (index_at_the_bottom)
                     {
-                        PCKActions.progress?.LogProgress(op, "Writing an index!");
+                        PCKActions.progress?.LogProgress(op, "正在寫入索引！");
 
                         PCKUtils.AddPaddingAlignedByAddress(binWriter, binWriter.BaseStream.Position, alignment, encryptFiles);
 
                         long index_base = binWriter.BaseStream.Position;
                         // write the files count
-                        binWriter.Write((int)files.Count());
+                        binWriter.Write((int)fileList.Count);
 
                         // update actual address of index_base in the header
                         long pos = binWriter.BaseStream.Position;
@@ -610,7 +643,7 @@ namespace GodotPCKExplorer
                         // Godot's 779a5e56218b7fa2ab34ab22ab5b1b2aaa19346f editor_export.cpp:1073
                         // Ensure embedded data ends at a 64-bit multiple
                         long embed_end = binWriter.BaseStream.Position - embed_start + 12;
-                        PCKUtils.AddPadding(binWriter, embed_end % 8);
+                        PCKUtils.AddPadding(binWriter, PCKUtils.GetPaddingToAlignment(embed_end, 8));
 
                         long pck_size = binWriter.BaseStream.Position - pck_start;
                         binWriter.Write((long)pck_size);
@@ -618,7 +651,7 @@ namespace GodotPCKExplorer
                     }
 
                     PCKActions.progress?.LogProgress(op, 100);
-                    PCKActions.progress?.LogProgress(op, "Completed!");
+                    PCKActions.progress?.LogProgress(op, "已完成！");
                 }
                 catch (Exception ex)
                 {
@@ -628,7 +661,34 @@ namespace GodotPCKExplorer
                 }
 
                 binWriter.Close();
-                PCKActions.progress?.Log($"Pack complete! Time spent: {(DateTime.UtcNow - start_time).TotalSeconds:F2}s.");
+                binWriter = null;
+
+                // Re-open the temporary package before replacing the user's existing file.
+                // This validates the emitted header, index, encrypted index (when enabled),
+                // and every file's declared data range using the same reader used at runtime.
+                using (var verificationReader = new PCKReader())
+                {
+                    bool isValid = verificationReader.OpenFile(
+                        outPck,
+                        show_NotPCKError: false,
+                        readOnlyHeaderGodot4: false,
+                        logFileNamesProgress: false,
+                        disableExceptions: false,
+                        getEncryptionKey: () => new PCKReaderEncryptionKeyResult { KeyBytes = EncryptionKey });
+
+                    if (!isValid)
+                        throw new InvalidDataException("封裝後的 PCK 無法重新開啟，已取消取代原始輸出檔。");
+                    if (verificationReader.Files.Count != fileList.Count)
+                        throw new InvalidDataException("封裝後的 PCK 檔案數量與輸入項目不一致，已取消取代原始輸出檔。");
+                }
+
+                // Commit only after the package has been written and successfully re-opened.
+                if (File.Exists(finalOutPck))
+                    File.Replace(outPck, finalOutPck, null, true);
+                else
+                    File.Move(outPck, finalOutPck);
+
+                PCKActions.progress?.Log($"PCK 封裝完成！耗時： {(DateTime.UtcNow - start_time).TotalSeconds:F2}s.");
                 return true;
             }
             catch (Exception ex)
@@ -638,14 +698,24 @@ namespace GodotPCKExplorer
             }
             finally
             {
-
+                binWriter?.Dispose();
+                binWriter = null;
+                try
+                {
+                    if (File.Exists(outPck))
+                        File.Delete(outPck);
+                }
+                catch (Exception cleanupException)
+                {
+                    PCKActions.progress?.Log(cleanupException);
+                }
             }
         }
 
         static long PackStreamEncrypted(BinaryWriter binWriter, long dataSize, IEnumerable<ReadOnlyMemory<byte>> dataBlocks, byte[] key, byte[] md5, Func<bool>? onStep = null)
         {
             if (PCKUtils.BUFFER_MAX_SIZE % mbedTLS.CHUNK_SIZE != 0)
-                throw new ArgumentException($"{nameof(PCKUtils.BUFFER_MAX_SIZE)} must be a multiple of {mbedTLS.CHUNK_SIZE}.");
+                throw new ArgumentException($"{nameof(PCKUtils.BUFFER_MAX_SIZE)} 必須是 {mbedTLS.CHUNK_SIZE} 的倍數。");
 
             temp_encryption_output_buffer ??= new byte[PCKUtils.BUFFER_MAX_SIZE];
             var output_buffer = new Memory<byte>(temp_encryption_output_buffer, 0, PCKUtils.BUFFER_MAX_SIZE);
@@ -654,8 +724,7 @@ namespace GodotPCKExplorer
             binWriter.Write((long)dataSize); // original size
 
             var iv = new byte[mbedTLS.CHUNK_SIZE];
-            Random rnd = new Random();
-            rnd.NextBytes(iv);
+            RandomNumberGenerator.Fill(iv);
 
             binWriter.Write(iv);
             long total_size = 0;
@@ -666,8 +735,9 @@ namespace GodotPCKExplorer
 
             foreach (var block in dataBlocks)
             {
-                mtls.encrypt_cfb(iv, block, output_buffer, out long out_size);
-                binWriter.Write(output_buffer[..(int)out_size].Span);
+                if (!mtls.encrypt_cfb(iv, block, output_buffer, out long out_size))
+                    throw new CryptographicException("原生 AES 加密失敗。");
+                binWriter.Write(output_buffer[..checked((int)out_size)].Span);
                 total_size += out_size;
 
                 if (onStep != null)

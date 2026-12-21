@@ -49,7 +49,7 @@
         {
             lock (_lock)
             {
-                if (IsEmpty) throw new InvalidOperationException("Queue exhausted");
+                if (IsEmpty) throw new InvalidOperationException("佇列已耗盡");
 
                 double dequeued = _buffer[_tail];
                 _tail = NextPosition(_tail);

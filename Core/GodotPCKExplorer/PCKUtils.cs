@@ -1,7 +1,8 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 
@@ -63,7 +64,6 @@ namespace GodotPCKExplorer
             {(int)PACK_VERSION.Godot_4_5, new VersionLimitRanges(4,5,0, ushort.MaxValue,ushort.MaxValue,ushort.MaxValue)},
         };
 
-        static readonly Random rng = new Random();
 
         public static string ByteArrayToHexString(byte[]? data, string sepChar = "")
         {
@@ -82,14 +82,12 @@ namespace GodotPCKExplorer
 
             hex = hex.Replace("-", "").Replace(" ", "").Replace("\r", "").Replace("\n", "");
 
-            byte[] result = new byte[hex.Length / 2];
-            int j = 0;
+            if ((hex.Length & 1) != 0 || !Regex.IsMatch(hex, "\\A[0-9A-Fa-f]+\\z"))
+                throw new FormatException("十六進位字串必須由偶數個有效的十六進位字元組成。");
 
-            for (int i = 0; i < hex.Length; i += 2)
-            {
-                result[j] = Convert.ToByte(hex.Substring(i, 2), 16);
-                j++;
-            }
+            byte[] result = new byte[hex.Length / 2];
+            for (int i = 0; i < result.Length; i++)
+                result[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
 
             return result;
         }
@@ -101,13 +99,10 @@ namespace GodotPCKExplorer
 
             hex = hex.Replace("-", "").Replace(" ", "").Replace("\r", "").Replace("\n", "");
 
-            var matches = Regex.Matches(hex, "[0-9A-Fa-f]+");
-            if (matches.Count != 1)
+            if ((hex.Length & 1) != 0 || !Regex.IsMatch(hex, "\\A[0-9A-Fa-f]+\\z"))
                 return false;
-            if (matches[0].Length == hex.Length)
-                return expected_size_in_bytes != 0 && expected_size_in_bytes == hex.Length / 2;
 
-            return false;
+            return expected_size_in_bytes == 0 || expected_size_in_bytes == (uint)(hex.Length / 2);
         }
 
         public static byte[] GetFileMD5(string path)
@@ -117,80 +112,70 @@ namespace GodotPCKExplorer
 
             var bytes = md5.ComputeHash(stream);
             if (bytes.Length > 16)
-                throw new FormatException("Wrong size of MD5 hash");
+                throw new FormatException("MD5 雜湊值長度不正確。");
             return bytes;
+        }
+
+        static void ValidateStreamRange(Stream stream, ref long from, ref long to)
+        {
+            if (stream == null)
+                throw new ArgumentNullException(nameof(stream));
+            if (!stream.CanRead || !stream.CanSeek)
+                throw new ArgumentException("串流必須支援讀取及定位。", nameof(stream));
+            if (to == 0)
+                to = stream.Length;
+            if (from < 0)
+                throw new ArgumentOutOfRangeException(nameof(from), "起始位址不可小於零。");
+            if (to < from)
+                throw new ArgumentOutOfRangeException(nameof(to), "串流範圍長度不可小於零。");
+            if (to > stream.Length)
+                throw new ArgumentOutOfRangeException(nameof(to), "結束位址超出串流長度。");
+        }
+
+        internal static void ReadExactly(Stream stream, byte[] buffer, int offset, int count)
+        {
+            if (count < 0)
+                throw new ArgumentOutOfRangeException(nameof(count));
+            int totalRead = 0;
+            while (totalRead < count)
+            {
+                int read = stream.Read(buffer, offset + totalRead, count - totalRead);
+                if (read == 0)
+                    throw new EndOfStreamException("串流在讀取完所需資料前已結束。");
+                totalRead += read;
+            }
         }
 
         public static byte[] GetStreamMD5(Stream stream, long from = 0, long to = 0)
         {
-            if (to - from < 0)
-                throw new ArgumentOutOfRangeException("The length of the range in the stream cannot be less than zero.");
-
-            if (from < 0)
-                throw new ArgumentOutOfRangeException("The starting address is less than zero.");
-
-            if (to > stream.Length)
-                throw new ArgumentOutOfRangeException("The end address is greater than the length of the stream.");
-
-            if (to == 0)
-                to = stream.Length;
+            ValidateStreamRange(stream, ref from, ref to);
 
             md5_buffer ??= new byte[BUFFER_MAX_SIZE];
             using var md5 = MD5.Create();
-
             stream.Position = from;
+
             while (stream.Position < to)
             {
-                if (stream.Position + BUFFER_MAX_SIZE < to)
-                {
-                    _ = stream.Read(md5_buffer, 0, BUFFER_MAX_SIZE);
-                    md5.TransformBlock(md5_buffer, 0, BUFFER_MAX_SIZE, null, 0);
-                }
-                else
-                {
-                    long range = to - stream.Position;
-                    _ = stream.Read(md5_buffer, 0, (int)range);
-                    md5.TransformBlock(md5_buffer, 0, (int)range, null, 0);
-                }
+                int range = (int)Math.Min(BUFFER_MAX_SIZE, to - stream.Position);
+                ReadExactly(stream, md5_buffer, 0, range);
+                md5.TransformBlock(md5_buffer, 0, range, md5_buffer, 0);
             }
 
-            md5.TransformFinalBlock(md5_buffer, 0, 0);
-            var bytes = md5.Hash;
-            if (bytes.Length > 16)
-                throw new FormatException("Wrong size of MD5 hash");
-            return bytes;
+            md5.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            return md5.Hash ?? throw new CryptographicException("無法計算 MD5 雜湊值。");
         }
 
         internal static IEnumerable<ReadOnlyMemory<byte>> ReadStreamAsMemoryBlocks(Stream stream, long from = 0, long to = 0)
         {
-            if (to - from < 0)
-                throw new ArgumentOutOfRangeException("The length of the range in the stream cannot be less than zero.");
-
-            if (from < 0)
-                throw new ArgumentOutOfRangeException("The starting address is less than zero.");
-
-            if (to > stream.Length)
-                throw new ArgumentOutOfRangeException("The end address is greater than the length of the stream.");
-
-            if (to == 0)
-                to = stream.Length;
-
+            ValidateStreamRange(stream, ref from, ref to);
             temp_buffer ??= new byte[BUFFER_MAX_SIZE];
+            stream.Position = from;
 
-            stream.Seek(from, SeekOrigin.Begin);
             while (stream.Position < to)
             {
-                if (stream.Position + BUFFER_MAX_SIZE < to)
-                {
-                    _ = stream.Read(temp_buffer, 0, BUFFER_MAX_SIZE);
-                    yield return new ReadOnlyMemory<byte>(temp_buffer, 0, BUFFER_MAX_SIZE);
-                }
-                else
-                {
-                    int range = (int)(to - stream.Position);
-                    _ = stream.Read(temp_buffer, 0, range);
-                    yield return new ReadOnlyMemory<byte>(temp_buffer, 0, range);
-                }
+                int range = (int)Math.Min(BUFFER_MAX_SIZE, to - stream.Position);
+                ReadExactly(stream, temp_buffer, 0, range);
+                yield return new ReadOnlyMemory<byte>(temp_buffer, 0, range);
             }
         }
 
@@ -203,26 +188,38 @@ namespace GodotPCKExplorer
             if (rest == 0)
                 return p_n;
             else
-                return p_n + (p_alignment - rest);
+                return checked(p_n + (p_alignment - rest));
+        }
+
+        public static long GetPaddingToAlignment(long address, uint alignment)
+        {
+            if (address < 0)
+                throw new ArgumentOutOfRangeException(nameof(address));
+            if (alignment == 0)
+                return 0;
+            return (alignment - (address % alignment)) % alignment;
         }
 
         public static void AddPadding(BinaryWriter p_file, long p_bytes, bool randomFill = false)
         {
+            if (p_file == null)
+                throw new ArgumentNullException(nameof(p_file));
             if (p_bytes < 0)
                 throw new ArgumentOutOfRangeException(nameof(p_bytes));
 
-            if (p_bytes != 0)
+            byte[] buffer = new byte[Math.Min(BUFFER_MAX_SIZE, (int)Math.Min(p_bytes, BUFFER_MAX_SIZE))];
+            if (buffer.Length == 0)
+                return;
+
+            while (p_bytes > 0)
             {
+                int count = (int)Math.Min(buffer.Length, p_bytes);
                 if (randomFill)
-                {
-                    var buf = new byte[p_bytes];
-                    rng.NextBytes(buf);
-                    p_file.Write(buf);
-                }
+                    RandomNumberGenerator.Fill(buffer.AsSpan(0, count));
                 else
-                {
-                    p_file.Write(new byte[p_bytes]);
-                }
+                    Array.Clear(buffer, 0, count);
+                p_file.Write(buffer, 0, count);
+                p_bytes -= count;
             }
         }
 
@@ -235,7 +232,7 @@ namespace GodotPCKExplorer
         {
             // removed res:// prefix in 4.4. editor_export_platform.cpp:227 https://github.com/godotengine/godot/commit/d76fbb7a40c56fa4b10edc017dc33a2d668c5c0d
 
-            if (version.Major >= 4 && version.Minor >= 4)
+            if (version.Major > 4 || (version.Major == 4 && version.Minor >= 4))
             {
                 return path;
             }
@@ -255,71 +252,84 @@ namespace GodotPCKExplorer
             var files = new List<PCKPackerRegularFile>();
             var cancel = false;
 
-            const string op = "Scan folder";
-            PCKActions.progress?.LogProgress(op, $"Started scanning files in '{folder}'");
+            const string op = "掃描資料夾";
+            PCKActions.progress?.LogProgress(op, $"開始掃描資料夾：「{folder}」");
             PCKActions.progress?.LogProgress(op, PCKUtils.UnknownProgressStatus);
 
             GetListOfFilesToPackRecursive(folder, files, ref folder, ref version, ref packPathPrefix, ref cancel, cancellationToken);
-            if (cancel)
+            if (cancel || (cancellationToken?.IsCancellationRequested ?? false))
                 files.Clear();
-            GC.Collect();
 
-            PCKActions.progress?.LogProgress(op, "Scan completed!");
+            PCKActions.progress?.LogProgress(op, "掃描完成！");
 
             return files;
         }
 
         static void GetListOfFilesToPackRecursive(string folder, List<PCKPackerRegularFile> files, ref string basePath, ref PCKVersion version, ref string packPathPrefix, ref bool cancel, CancellationToken? cancellationToken = null)
         {
-            const string op = "Scan folder";
-            IEnumerable<string> dirEnums;
+            const string op = "掃描資料夾";
+            string[] directories;
             try
             {
-                dirEnums = Directory.EnumerateDirectories(folder);
+                directories = Directory.GetDirectories(folder);
             }
             catch (Exception ex)
             {
-                cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\nThe directory will be skipped!", "Warning", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
+                cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此資料夾！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
                 return;
             }
 
-            // Scan folders
-            foreach (string d in dirEnums)
-            {
-                if (cancel || (cancellationToken?.IsCancellationRequested ?? false))
-                    return;
-
-                GetListOfFilesToPackRecursive(d, files, ref basePath, ref version, ref packPathPrefix, ref cancel, cancellationToken);
-            }
-
-            IEnumerable<string> filesEnum;
-            try
-            {
-                filesEnum = Directory.EnumerateFiles(folder);
-            }
-            catch (Exception ex)
-            {
-                cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\nThe directory will be skipped!", "Warning", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
-                return;
-            }
-
-            // Scan files
-            foreach (string f in filesEnum)
+            foreach (string directory in directories)
             {
                 if (cancel || (cancellationToken?.IsCancellationRequested ?? false))
                     return;
 
                 try
                 {
-                    var file = new PCKPackerRegularFile(f, basePath);
-                    file.UpdateFileInfo(version, packPathPrefix);
-                    files.Add(file);
-                    PCKActions.progress?.LogProgress(op, f);
-                    PCKActions.progress?.LogProgress(op, files.Count, "Found files: ");
+                    // Do not follow junctions/symbolic links: they can escape the selected root or create recursion loops.
+                    if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                        continue;
                 }
                 catch (Exception ex)
                 {
-                    cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\nThe file will be skipped!", "Warning", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
+                    cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此資料夾！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
+                    if (cancel) return;
+                    continue;
+                }
+
+                GetListOfFilesToPackRecursive(directory, files, ref basePath, ref version, ref packPathPrefix, ref cancel, cancellationToken);
+            }
+
+            string[] filePaths;
+            try
+            {
+                filePaths = Directory.GetFiles(folder);
+            }
+            catch (Exception ex)
+            {
+                cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此資料夾！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
+                return;
+            }
+
+            foreach (string filePath in filePaths)
+            {
+                if (cancel || (cancellationToken?.IsCancellationRequested ?? false))
+                    return;
+
+                try
+                {
+                    if ((File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
+                        continue;
+
+                    var file = new PCKPackerRegularFile(filePath, basePath);
+                    file.UpdateFileInfo(version, packPathPrefix);
+                    files.Add(file);
+                    PCKActions.progress?.LogProgress(op, filePath);
+                    PCKActions.progress?.LogProgress(op, files.Count, "找到檔案數：");
+                }
+                catch (Exception ex)
+                {
+                    cancel = PCKActions.progress?.ShowMessage($"{ex.Message}\n將略過此檔案！", "警告", MessageType.Warning, PCKMessageBoxButtons.OKCancel) == PCKDialogResult.Cancel;
                 }
             }
         }
@@ -396,7 +406,7 @@ namespace GodotPCKExplorer
             }
             else
             {
-                return new Exception(ex.Message + $"\n\nThe target folder is not writable with your current permissions. But you can choose an accessible parent directory: '{accessible_dir}'.", ex);
+                return new Exception(ex.Message + $"\n\n目前權限無法寫入目標資料夾。請改選具有寫入權限的上層資料夾： '{accessible_dir}'.", ex);
             }
         }
 
@@ -408,14 +418,172 @@ namespace GodotPCKExplorer
         /// <param name="access"></param>
         /// <param name="share"></param>
         /// <returns></returns>
+        static bool IsReservedWindowsDeviceName(string segment)
+        {
+            string deviceName = segment.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
+            return deviceName is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||
+                Regex.IsMatch(deviceName, @"^(COM|LPT)([1-9]|[¹²³])$");
+        }
+
+        internal static void ValidatePCKVirtualPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.IndexOf('\0') >= 0)
+                throw new InvalidDataException("PCK 項目包含空白或無效的虛擬路徑。");
+
+            string normalized = path.Replace('\\', '/');
+            if (normalized.StartsWith(PathPrefixRes, StringComparison.Ordinal))
+                normalized = normalized.Substring(PathPrefixRes.Length);
+            else if (normalized.StartsWith(PathPrefixUser, StringComparison.Ordinal))
+                normalized = normalized.Substring(PathPrefixUser.Length);
+
+            if (normalized.StartsWith('/') || Regex.IsMatch(normalized, @"^[A-Za-z]:") || normalized.Contains(':'))
+                throw new InvalidDataException($"PCK 項目必須使用相對虛擬路徑：「{path}」。");
+
+            string[] segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            static bool InvalidSegment(string segment)
+            {
+                if (segment is "." or ".." || segment.IndexOfAny(new[] { '<', '>', ':', '"', '|', '?', '*', '\0' }) >= 0 ||
+                    segment.EndsWith(' ') || segment.EndsWith('.'))
+                    return true;
+                return IsReservedWindowsDeviceName(segment);
+            }
+
+            if (segments.Length == 0 || segments.Any(InvalidSegment))
+                throw new InvalidDataException($"PCK 項目包含無效的路徑區段：「{path}」。");
+        }
+
+        internal static string GetSafeExtractionPath(string basePath, string relativePath)
+        {
+            if (string.IsNullOrWhiteSpace(basePath))
+                throw new ArgumentException("解壓目的資料夾不可為空。", nameof(basePath));
+            if (string.IsNullOrWhiteSpace(relativePath))
+                throw new InvalidDataException("PCK 包含空白檔案路徑。");
+
+            string normalized = relativePath.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            // Windows drive-relative paths (for example C:temp\file) are not considered rooted
+            // by every path API, but must never be accepted from an untrusted PCK index.
+            if (Path.IsPathRooted(normalized) || normalized.StartsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ||
+                Regex.IsMatch(normalized, @"^[A-Za-z]:") || normalized.Contains(':'))
+                throw new InvalidDataException($"PCK 不允許絕對路徑或裝置路徑：「{relativePath}」。");
+
+            string[] segments = normalized.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+            static bool InvalidSegment(string segment)
+            {
+                if (segment.Length == 0 || segment == "." || segment == ".." ||
+                    segment.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                    segment.IndexOfAny(new[] { '<', '>', ':', '"', '|', '?', '*' }) >= 0 ||
+                    segment.EndsWith(' ') || segment.EndsWith('.'))
+                    return true;
+
+                return IsReservedWindowsDeviceName(segment);
+            }
+
+            if (segments.Length == 0 || segments.Any(InvalidSegment))
+                throw new InvalidDataException($"PCK 路徑包含無效的路徑區段：「{relativePath}」。");
+
+            string root = Path.GetFullPath(basePath);
+            string target = Path.GetFullPath(Path.Combine(root, normalized));
+            string relative = Path.GetRelativePath(root, target);
+            if (relative == ".")
+                throw new InvalidDataException("PCK 檔案路徑不可直接指向解壓根目錄。");
+            if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidDataException($"PCK 路徑超出解壓目的資料夾：「{relativePath}」。");
+
+            return target;
+        }
+
+        static void RejectIfReparsePoint(string path)
+        {
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException($"已阻止透過符號連結或 junction 寫入：「{path}」。");
+            }
+            catch (FileNotFoundException)
+            {
+                // A missing segment is safe to inspect; later segments cannot exist beneath it.
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // A missing segment is safe to inspect; later segments cannot exist beneath it.
+            }
+        }
+
+        static void RejectReparsePointAncestors(string path)
+        {
+            string fullPath = Path.GetFullPath(path);
+            string volumeRoot = Path.GetPathRoot(fullPath)
+                ?? throw new InvalidDataException("解壓路徑缺少檔案系統根目錄。");
+            string current = volumeRoot;
+
+            RejectIfReparsePoint(current);
+
+            string relative = Path.GetRelativePath(volumeRoot, fullPath);
+            foreach (string segment in relative.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (segment == "." || segment == "..")
+                    throw new InvalidDataException("解壓路徑包含無效的資料夾名稱。");
+
+                current = Path.Combine(current, segment);
+                RejectIfReparsePoint(current);
+            }
+        }
+
+        internal static void ValidateSafeExtractionTarget(string basePath, string targetPath)
+        {
+            string root = Path.GetFullPath(basePath);
+            string target = Path.GetFullPath(targetPath);
+            string relative = Path.GetRelativePath(root, target);
+            if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidDataException("解壓目標位於目的資料夾之外。");
+
+            // Check the root's parent chain too: a normal-looking destination can itself be
+            // located underneath a symlink/junction outside the destination tree.
+            RejectReparsePointAncestors(root);
+            RejectReparsePointAncestors(target);
+        }
+
+        internal static void EnsureSafeExtractionDirectory(string basePath, string directoryPath)
+        {
+            string root = Path.GetFullPath(basePath);
+            string target = Path.GetFullPath(directoryPath);
+            ValidateSafeExtractionTarget(root, Path.Combine(target, "__pck_safety_probe__"));
+
+            if (!Directory.Exists(root))
+                Directory.CreateDirectory(root);
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("解壓目的資料夾不可為符號連結或 junction。");
+
+            string relative = Path.GetRelativePath(root, target);
+            string current = root;
+            if (relative != ".")
+            {
+                foreach (string segment in relative.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (segment == "." || segment == "..")
+                        throw new InvalidDataException("解壓路徑包含無效的資料夾名稱。");
+                    current = Path.Combine(current, segment);
+                    if (!Directory.Exists(current))
+                        Directory.CreateDirectory(current);
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidDataException($"已阻止透過符號連結或 junction 寫入：「{current}」。");
+                }
+            }
+            RejectReparsePointAncestors(target);
+        }
+
         public static FileStream CreateDirOpenFileAndCheckAccess(string path, FileMode mode, FileAccess access, FileShare share)
         {
-            string dir = Path.GetDirectoryName(path);
+            if (string.IsNullOrWhiteSpace(path))
+                throw new ArgumentException("必須指定檔案路徑。", nameof(path));
+            string fullPath = Path.GetFullPath(path);
+            string dir = Path.GetDirectoryName(fullPath) ?? Path.GetPathRoot(fullPath)
+                ?? throw new ArgumentException("檔案路徑沒有上層資料夾。", nameof(path));
 
             try
             {
                 Directory.CreateDirectory(dir);
-                return File.Open(path, mode, access, share);
+                return File.Open(fullPath, mode, access, share);
             }
             catch (Exception e)
             {

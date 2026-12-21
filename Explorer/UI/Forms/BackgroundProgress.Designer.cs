@@ -1,4 +1,4 @@
-﻿namespace GodotPCKExplorer.UI
+namespace GodotPCKExplorer.UI
 {
     partial class BackgroundProgress
     {
@@ -52,7 +52,7 @@
             btn_cancel.Name = "btn_cancel";
             btn_cancel.Size = new Size(88, 35);
             btn_cancel.TabIndex = 2;
-            btn_cancel.Text = "Cancel";
+            btn_cancel.Text = "取消";
             btn_cancel.UseVisualStyleBackColor = true;
             btn_cancel.Click += btn_cancel_Click;
             // 
@@ -64,17 +64,17 @@
             l_status.Name = "l_status";
             l_status.Size = new Size(38, 15);
             l_status.TabIndex = 3;
-            l_status.Text = "label1";
+            l_status.Text = "";
             // 
             // label1
             // 
             label1.ForeColor = SystemColors.GrayText;
             label1.Location = new Point(13, 65);
             label1.Margin = new Padding(4, 0, 4, 0);
-            label1.Name = "label1";
+            label1.Name = "";
             label1.Size = new Size(262, 35);
             label1.TabIndex = 4;
-            label1.Text = "* To view logs, use the \"Options - Show console\" in the main window.";
+            label1.Text = "* 如需檢視記錄，請在主視窗的「選項」中啟用「顯示主控台」。";
             // 
             // BackgroundProgress
             // 
@@ -94,7 +94,7 @@
             Name = "BackgroundProgress";
             SizeGripStyle = SizeGripStyle.Hide;
             StartPosition = FormStartPosition.CenterParent;
-            Text = "Please wait";
+            Text = "請稍候";
             FormClosing += BackgroundProgress_FormClosing;
             Shown += BackgroundProgress_Shown;
             ResumeLayout(false);

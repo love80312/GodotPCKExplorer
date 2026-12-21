@@ -1,4 +1,4 @@
-namespace GodotPCKExplorer.UI
+﻿namespace GodotPCKExplorer.UI
 {
     partial class OpenWithPCKEncryption
     {
@@ -42,7 +42,7 @@ namespace GodotPCKExplorer.UI
             label1.Name = "label1";
             label1.Size = new Size(213, 15);
             label1.TabIndex = 0;
-            label1.Text = "256-bit AES key in hexadecimal format:";
+            label1.Text = "AES-256 金鑰（64 位十六進位字元）：";
             // 
             // btn_ok
             // 
@@ -51,7 +51,7 @@ namespace GodotPCKExplorer.UI
             btn_ok.Name = "btn_ok";
             btn_ok.Size = new Size(455, 27);
             btn_ok.TabIndex = 4;
-            btn_ok.Text = "Confirm";
+            btn_ok.Text = "確認";
             btn_ok.UseVisualStyleBackColor = true;
             btn_ok.Click += btn_ok_Click;
             // 
@@ -74,7 +74,7 @@ namespace GodotPCKExplorer.UI
             linkLabel1.Size = new Size(242, 15);
             linkLabel1.TabIndex = 6;
             linkLabel1.TabStop = true;
-            linkLabel1.Text = "Don't know the key? Try the PCK Bruteforcer.";
+            linkLabel1.Text = "不知道金鑰？可使用 PCK 金鑰搜尋器。";
             linkLabel1.LinkClicked += linkLabel1_LinkClicked;
             // 
             // OpenWithPCKEncryption
@@ -91,7 +91,7 @@ namespace GodotPCKExplorer.UI
             MinimumSize = new Size(338, 145);
             Name = "OpenWithPCKEncryption";
             StartPosition = FormStartPosition.CenterParent;
-            Text = "Enter the encryption key";
+            Text = "輸入加密金鑰";
             ResumeLayout(false);
             PerformLayout();
         }

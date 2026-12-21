@@ -91,7 +91,7 @@
             labelProductName.Name = "labelProductName";
             labelProductName.Size = new Size(263, 20);
             labelProductName.TabIndex = 19;
-            labelProductName.Text = "Product Name";
+            labelProductName.Text = "產品名稱";
             labelProductName.TextAlign = ContentAlignment.MiddleLeft;
             // 
             // labelVersion
@@ -103,7 +103,7 @@
             labelVersion.Name = "labelVersion";
             labelVersion.Size = new Size(263, 20);
             labelVersion.TabIndex = 0;
-            labelVersion.Text = "Version";
+            labelVersion.Text = "版本";
             labelVersion.TextAlign = ContentAlignment.MiddleLeft;
             // 
             // labelCopyright
@@ -115,7 +115,7 @@
             labelCopyright.Name = "labelCopyright";
             labelCopyright.Size = new Size(263, 20);
             labelCopyright.TabIndex = 21;
-            labelCopyright.Text = "Copyright";
+            labelCopyright.Text = "著作權";
             labelCopyright.TextAlign = ContentAlignment.MiddleLeft;
             // 
             // labelCompanyName
@@ -127,7 +127,7 @@
             labelCompanyName.Name = "labelCompanyName";
             labelCompanyName.Size = new Size(263, 20);
             labelCompanyName.TabIndex = 22;
-            labelCompanyName.Text = "Company Name";
+            labelCompanyName.Text = "開發者";
             labelCompanyName.TextAlign = ContentAlignment.MiddleLeft;
             // 
             // textBoxDescription
@@ -142,7 +142,7 @@
             textBoxDescription.Size = new Size(263, 102);
             textBoxDescription.TabIndex = 23;
             textBoxDescription.TabStop = false;
-            textBoxDescription.Text = "Description";
+            textBoxDescription.Text = "說明";
             // 
             // tableLayoutPanel1
             // 
@@ -168,7 +168,7 @@
             okButton.Name = "okButton";
             okButton.Size = new Size(88, 23);
             okButton.TabIndex = 24;
-            okButton.Text = "&OK";
+            okButton.Text = "確定";
             // 
             // linkLabel1
             // 
@@ -179,7 +179,7 @@
             linkLabel1.Size = new Size(180, 23);
             linkLabel1.TabIndex = 1;
             linkLabel1.TabStop = true;
-            linkLabel1.Text = "Link to the source code";
+            linkLabel1.Text = "檢視原始碼";
             linkLabel1.TextAlign = ContentAlignment.MiddleLeft;
             linkLabel1.LinkClicked += linkLabel1_LinkClicked;
             // 
@@ -194,12 +194,12 @@
             Margin = new Padding(4, 3, 4, 3);
             MaximizeBox = false;
             MinimizeBox = false;
-            Name = "AboutBox1";
+            Name = "關於 Godot PCK Explorer";
             Padding = new Padding(10);
             ShowIcon = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            Text = "AboutBox1";
+            Text = "關於 Godot PCK Explorer";
             tableLayoutPanel.ResumeLayout(false);
             tableLayoutPanel.PerformLayout();
             ((System.ComponentModel.ISupportInitialize)logoPictureBox).EndInit();

@@ -1,4 +1,4 @@
-namespace GodotPCKExplorer.UI
+﻿namespace GodotPCKExplorer.UI
 {
     partial class ChangePCKVersion
     {
@@ -54,7 +54,7 @@ namespace GodotPCKExplorer.UI
             label1.Name = "label1";
             label1.Size = new Size(77, 22);
             label1.TabIndex = 13;
-            label1.Text = "Pack Version:";
+            label1.Text = "PCK 格式版本：";
             label1.TextAlign = ContentAlignment.MiddleCenter;
             // 
             // l_path
@@ -66,7 +66,7 @@ namespace GodotPCKExplorer.UI
             l_path.Name = "l_path";
             l_path.Size = new Size(378, 30);
             l_path.TabIndex = 18;
-            l_path.Text = "File path:\r\nddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+            l_path.Text = "檔案路徑：\r\nddddddddddddddddddddddddddddddddddddddddddddddddddddd";
             // 
             // label2
             // 
@@ -77,7 +77,7 @@ namespace GodotPCKExplorer.UI
             label2.Name = "label2";
             label2.Size = new Size(77, 22);
             label2.TabIndex = 19;
-            label2.Text = "Major:";
+            label2.Text = "主版本：";
             label2.TextAlign = ContentAlignment.MiddleCenter;
             // 
             // label3
@@ -89,7 +89,7 @@ namespace GodotPCKExplorer.UI
             label3.Name = "label3";
             label3.Size = new Size(77, 22);
             label3.TabIndex = 20;
-            label3.Text = "Minor:";
+            label3.Text = "次版本：";
             label3.TextAlign = ContentAlignment.MiddleCenter;
             // 
             // label4
@@ -101,7 +101,7 @@ namespace GodotPCKExplorer.UI
             label4.Name = "label4";
             label4.Size = new Size(80, 22);
             label4.TabIndex = 21;
-            label4.Text = "Patch:";
+            label4.Text = "修訂版：";
             label4.TextAlign = ContentAlignment.MiddleCenter;
             // 
             // l_version
@@ -113,7 +113,7 @@ namespace GodotPCKExplorer.UI
             l_version.Name = "l_version";
             l_version.Size = new Size(378, 30);
             l_version.TabIndex = 22;
-            l_version.Text = "Original Version:\r\nddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+            l_version.Text = "原始版本：\r\nddddddddddddddddddddddddddddddddddddddddddddddddddddd";
             // 
             // btn_ok
             // 
@@ -122,7 +122,7 @@ namespace GodotPCKExplorer.UI
             btn_ok.Name = "btn_ok";
             btn_ok.Size = new Size(128, 27);
             btn_ok.TabIndex = 23;
-            btn_ok.Text = "Change Version";
+            btn_ok.Text = "變更版本";
             btn_ok.UseVisualStyleBackColor = true;
             btn_ok.Click += btn_ok_Click;
             // 
@@ -136,7 +136,7 @@ namespace GodotPCKExplorer.UI
             label5.Name = "label5";
             label5.Size = new Size(491, 30);
             label5.TabIndex = 24;
-            label5.Text = "Important note: Changing the version only affects the initial PCK check in Godot.\r\nAll the content remains unchanged, which can lead to errors in other versions of the engine.";
+            label5.Text = "重要提醒：此操作只會變更 PCK 版本資訊，不會轉換封裝內容。\r\n使用不相容的引擎版本仍可能發生錯誤。";
             // 
             // panel1
             // 
@@ -206,7 +206,7 @@ namespace GodotPCKExplorer.UI
             MinimumSize = new Size(531, 251);
             Name = "ChangePCKVersion";
             StartPosition = FormStartPosition.CenterParent;
-            Text = "Change PCK Version";
+            Text = "變更 PCK 版本";
             panel1.ResumeLayout(false);
             tableLayoutPanel2.ResumeLayout(false);
             tableLayoutPanel2.PerformLayout();

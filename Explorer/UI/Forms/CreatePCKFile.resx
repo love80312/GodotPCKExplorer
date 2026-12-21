@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <root>
   <!--
     Microsoft ResX Schema
@@ -142,12 +142,12 @@
     <value>411, 18</value>
   </metadata>
   <data name="searchText.ToolTip" xml:space="preserve">
-    <value>Examples:
-player - find all names containing "player"
-*player* - find all names containing "player"
-res://.import/* - find everything inside the .import folder
-*.png.import - find all import files for png's
-*/???.png.import - find all png.import's with a name of 3 characters.
+    <value>範例：
+player - 搜尋名稱包含「player」的項目
+*player* - 搜尋名稱包含「player」的項目
+res://.import/* - 搜尋 .import 資料夾中的所有項目
+*.png.import - 搜尋所有 PNG 匯入檔
+*/???.png.import - 搜尋檔名為 3 個字元的 PNG 匯入檔
 </value>
   </data>
   <metadata name="ofd_patch_target.TrayLocation" type="System.Drawing.Point, System.Drawing, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a">

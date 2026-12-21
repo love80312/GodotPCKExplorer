@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,11 +10,6 @@ namespace GodotPCKExplorer
 {
     public static class PCKActions
     {
-        [DllImport("kernel32.dll")]
-        private static extern IntPtr LoadLibrary(string dllToLoad);
-        [DllImport("kernel32.dll")]
-        private static extern bool FreeLibrary(IntPtr dllToUnload);
-
         public static bool IsInited { get; private set; } = false;
 
         /// <summary>
@@ -28,6 +23,13 @@ namespace GodotPCKExplorer
         static NativeLibrary? mbedTLSLib = null;
 
         internal static IPCKProgressReporter progress;
+
+        static bool PathsEqual(string first, string second)
+        {
+            string a = Path.GetFullPath(first);
+            string b = Path.GetFullPath(second);
+            return string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
 
         static PCKActions()
         {
@@ -72,8 +74,8 @@ namespace GodotPCKExplorer
 
         static void LoadNativeLibs()
         {
-            var myPath = new Uri(AppContext.BaseDirectory).LocalPath;
-            var myFolder = Path.GetDirectoryName(myPath);
+            // AppContext.BaseDirectory already points at the application output directory.
+            var myFolder = Path.GetFullPath(AppContext.BaseDirectory);
             var platform = "NotImplemented";
             var lib = "mbedTLS_AES";
             var arch = "ARCH";
@@ -167,8 +169,8 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public static bool PrintInfo(string filePath, bool listFiles = false, string? encKey = null, CancellationToken? cancellationToken = null)
         {
-            progress?.Log("PCK Info started");
-            progress?.Log($"Input file: {filePath}");
+            progress?.Log("PCK 資訊查詢開始");
+            progress?.Log($"輸入檔案：{filePath}");
 
             if (File.Exists(filePath))
             {
@@ -180,11 +182,11 @@ namespace GodotPCKExplorer
                     cancellationToken: cancellationToken))
                 {
                     progress?.ShowMessage(
-                        $"Pack version {pckReader.PCK_Version.Pack}. Godot version {pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}\n" +
-                        $"Version string for this program: {pckReader.PCK_Version.Pack}.{pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}\n" +
-                        $"File count: {pckReader.PCK_FileCount}" +
-                        (pckReader.IsEncryptedIndex ? "\nThe file index is encrypted" : "") +
-                        (pckReader.IsEncryptedFiles ? "\nFiles are encrypted" : ""), "Pack Info", MessageType.Info);
+                        $"PCK 格式版本：{pckReader.PCK_Version.Pack}\nGodot 版本：{pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}\n" +
+                        $"本程式使用的版本字串：{pckReader.PCK_Version.Pack}.{pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}\n" +
+                        $"檔案數量：{pckReader.PCK_FileCount}" +
+                        (pckReader.IsEncryptedIndex ? "\n檔案索引已加密" : "") +
+                        (pckReader.IsEncryptedFiles ? "\n檔案內容已加密" : ""), "PCK 資訊", MessageType.Info);
 
                     return true;
                 }
@@ -195,7 +197,7 @@ namespace GodotPCKExplorer
             }
             else
             {
-                progress?.ShowMessage($"Specified file does not exists! '{filePath}'", "Error", MessageType.Error);
+                progress?.ShowMessage($"指定的檔案不存在：「{filePath}」", "錯誤", MessageType.Error);
             }
             return false;
         }
@@ -208,15 +210,15 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public static bool ChangeVersion(string filePath, string strVersion)
         {
-            progress?.Log($"Change PCK Version started for");
-            progress?.Log($"Input file: {filePath}");
+            progress?.Log($"變更 PCK 版本開始");
+            progress?.Log($"輸入檔案：{filePath}");
 
             if (File.Exists(filePath))
             {
                 var newVersion = new PCKVersion(strVersion);
-                if (!newVersion.IsValid())
+                if (!PCKUtils.IsVersionInAllowedLimits(newVersion))
                 {
-                    progress?.ShowMessage("The version is specified incorrectly.", "Error", MessageType.Error);
+                    progress?.ShowMessage($"不支援或不正確的 PCK 版本：「{newVersion}」。", "錯誤", MessageType.Error);
                     return false;
                 }
 
@@ -237,7 +239,7 @@ namespace GodotPCKExplorer
                     bw.BaseStream.Seek(pckStartPosition, SeekOrigin.Begin);
                     if (br.ReadInt32() != PCKUtils.PCK_MAGIC)
                     {
-                        progress?.ShowMessage("Not a Godot PCK file!", "Error", MessageType.Error);
+                        progress?.ShowMessage("不是有效的 Godot PCK 檔案！", "錯誤", MessageType.Error);
                         return false;
                     }
 
@@ -246,7 +248,7 @@ namespace GodotPCKExplorer
                     bw.Write((int)newVersion.Minor);
                     bw.Write((int)newVersion.Revision);
 
-                    progress?.ShowMessage($"Version changed. New version: {newVersion}", "Progress", MessageType.Info);
+                    progress?.ShowMessage($"版本已變更。新版本：{newVersion}", "進度", MessageType.Info);
                 }
                 catch (Exception ex)
                 {
@@ -257,7 +259,7 @@ namespace GodotPCKExplorer
             }
             else
             {
-                progress?.ShowMessage($"Specified file does not exists! '{filePath}'", "Error", MessageType.Error);
+                progress?.ShowMessage($"指定的檔案不存在：「{filePath}」", "錯誤", MessageType.Error);
             }
             return false;
         }
@@ -275,9 +277,9 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public static bool Extract(string filePath, string dirPath, bool overwriteExisting = true, IEnumerable<string>? files = null, bool check_md5 = true, string? encKey = null, PCKExtractNoEncryptionKeyMode noKeyMode = PCKExtractNoEncryptionKeyMode.Cancel, CancellationToken? cancellationToken = null)
         {
-            progress?.Log("Extract PCK started");
-            progress?.Log($"Input file: {filePath}");
-            progress?.Log($"Output directory: {dirPath}");
+            progress?.Log("PCK 解壓開始");
+            progress?.Log($"輸入檔案：{filePath}");
+            progress?.Log($"輸出資料夾：{dirPath}");
 
             if (File.Exists(filePath))
             {
@@ -320,7 +322,7 @@ namespace GodotPCKExplorer
             }
             else
             {
-                progress?.ShowMessage($"Specified file does not exists! '{filePath}'", "Error", MessageType.Error);
+                progress?.ShowMessage($"指定的檔案不存在：「{filePath}」", "錯誤", MessageType.Error);
             }
             return false;
         }
@@ -345,15 +347,15 @@ namespace GodotPCKExplorer
             if (Directory.Exists(dirPath))
             {
                 var ver = new PCKVersion(strVer);
-                if (!ver.IsValid())
+                if (!PCKUtils.IsVersionInAllowedLimits(ver))
                 {
-                    progress?.ShowMessage($"The version '{ver}' is specified incorrectly. Negative values are not allowed.", "Error", MessageType.Error);
+                    progress?.ShowMessage($"不支援或不正確的 PCK 版本：「{ver}」。", "錯誤", MessageType.Error);
                     return false;
                 }
 
-                if (outFilePath == pckToPatch)
+                if (!string.IsNullOrWhiteSpace(pckToPatch) && PathsEqual(outFilePath, pckToPatch))
                 {
-                    progress?.ShowMessage($"The path to the new file cannot be equal to the patch file", "Error", MessageType.Error);
+                    progress?.ShowMessage($"新檔案的路徑不可與修補檔相同。", "錯誤", MessageType.Error);
                     return false;
                 }
 
@@ -374,12 +376,16 @@ namespace GodotPCKExplorer
                     }
                     else
                     {
-                        progress?.ShowMessage($"The file that needs to be patched could not be opened.", "Error", MessageType.Error);
+                        progress?.ShowMessage($"無法開啟需要修補的檔案。", "錯誤", MessageType.Error);
                         return false;
                     }
                 }
 
                 var scanFiles = PCKUtils.GetListOfFilesToPack(dirPath, ver, packPathPrefix, cancellationToken);
+                // Do not pack the destination executable/PCK into itself when the output is
+                // placed inside the selected source directory.
+                string fullOutputPath = Path.GetFullPath(outFilePath);
+                scanFiles.RemoveAll(file => PathsEqual(file.OriginalPath, fullOutputPath));
                 if (encFiles)
                     scanFiles.ForEach(f => f.IsEncrypted = true);
 
@@ -391,7 +397,7 @@ namespace GodotPCKExplorer
             }
             else
             {
-                progress?.ShowMessage($"Specified directory does not exists! '{dirPath}'", "Error", MessageType.Error);
+                progress?.ShowMessage($"指定的資料夾不存在：「{dirPath}」", "錯誤", MessageType.Error);
             }
             return false;
         }
@@ -410,24 +416,60 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public static bool Pack(IEnumerable<PCKPackerFile> files, string outFilePath, string strVer, uint alignment = 16, bool embed = false, string? encKey = null, bool encIndex = false, CancellationToken? cancellationToken = null)
         {
+            if (files == null)
+                throw new ArgumentNullException(nameof(files));
+            var fileList = files.ToList();
+            if (fileList.Any(file => file is PCKPackerRegularFile regular && PathsEqual(regular.OriginalPath, outFilePath)))
+            {
+                progress?.ShowMessage("輸出檔案不可同時是來源檔案。", "錯誤", MessageType.Error);
+                return false;
+            }
+            foreach (var pckFile in fileList.OfType<PCKPackerPCKFile>())
+            {
+                if (pckFile.OriginalFile.StreamReader.BaseStream is FileStream sourceStream && PathsEqual(sourceStream.Name, outFilePath))
+                {
+                    progress?.ShowMessage("輸出檔案不可與來源 PCK 或執行檔相同。", "錯誤", MessageType.Error);
+                    return false;
+                }
+            }
+            files = fileList;
             if (!files.Any())
             {
-                progress?.ShowMessage("No files to pack", "Error", MessageType.Error);
+                progress?.ShowMessage("沒有可封裝的檔案。", "錯誤", MessageType.Error);
                 return false;
             }
 
-            progress?.Log("Pack PCK started");
-            progress?.Log($"Output file: {outFilePath}");
+            progress?.Log("PCK 封裝開始");
+            progress?.Log($"輸出檔案：{outFilePath}");
 
             var ver = new PCKVersion(strVer);
 
-            if (!ver.IsValid())
+            if (!PCKUtils.IsVersionInAllowedLimits(ver))
             {
-                progress?.ShowMessage($"The version '{ver}' is specified incorrectly. Negative values are not allowed.", "Error", MessageType.Error);
+                progress?.ShowMessage($"不支援或不正確的 PCK 版本：「{ver}」。", "錯誤", MessageType.Error);
                 return false;
             }
 
-            // create backup
+            // Validate encryption options before creating a backup or touching the output.
+            byte[]? encryptionKey;
+            try
+            {
+                encryptionKey = PCKUtils.HexStringToByteArray(encKey);
+                if (encryptionKey != null && encryptionKey.Length != 32)
+                    throw new FormatException("AES-256 加密金鑰必須剛好為 32 位元組（64 個十六進位字元）。");
+                if ((encIndex || fileList.Any(file => file is PCKPackerRegularFile regular && regular.IsEncrypted)) && encryptionKey == null)
+                    throw new FormatException("已啟用加密，但尚未指定 AES-256 加密金鑰。");
+                if (ver.Pack <= (int)PCKUtils.PACK_VERSION.Godot_3 &&
+                    (encryptionKey != null || encIndex || fileList.Any(file => file is PCKPackerRegularFile regular && regular.IsEncrypted)))
+                    throw new FormatException("Godot 2 與 Godot 3（PCK 格式版本 0、1）不支援 PCK 加密。");
+            }
+            catch (FormatException ex)
+            {
+                progress?.ShowMessage(ex.Message, "錯誤", MessageType.Error);
+                return false;
+            }
+
+            // Create the embedded-executable backup only after all input validation succeeds.
             var oldPCKFile = Path.ChangeExtension(outFilePath, "old" + Path.GetExtension(outFilePath));
             if (embed)
             {
@@ -439,13 +481,13 @@ namespace GodotPCKExplorer
                 }
                 catch (Exception ex)
                 {
-                    progress?.ShowMessage("Unable to create a backup copy of the file:\n" + ex.Message, "Error", MessageType.Error);
+                    progress?.ShowMessage("無法建立檔案備份：\n" + ex.Message, "錯誤", MessageType.Error);
                     progress?.Log(ex.StackTrace);
                     return false;
                 }
             }
 
-            if (PCKPacker.PackFiles(outFilePath, embed, files, ver, alignment, PCKUtils.HexStringToByteArray(encKey), encIndex, cancellationToken))
+            if (PCKPacker.PackFiles(outFilePath, embed, files, ver, alignment, encryptionKey, encIndex, cancellationToken))
             {
                 return true;
             }
@@ -462,7 +504,7 @@ namespace GodotPCKExplorer
                     }
                     catch (Exception ex)
                     {
-                        progress?.Log("[Error] Can't restore backup file.\n" + ex.Message);
+                        progress?.Log("[錯誤] 無法還原備份檔案。\n" + ex.Message);
                         progress?.Log(ex.StackTrace);
                     }
                 }
@@ -481,9 +523,9 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public static bool Rip(string exeFile, string? outFile = null, bool removeBackup = false, bool showMessage = true, CancellationToken? cancellationToken = null)
         {
-            progress?.Log("Rip PCK started");
-            progress?.Log($"Input file: {exeFile}");
-            progress?.Log($"Output file: {outFile}");
+            progress?.Log("擷取 PCK 開始");
+            progress?.Log($"輸入檔案：{exeFile}");
+            progress?.Log($"輸出檔案：{outFile}");
 
             if (File.Exists(exeFile))
             {
@@ -495,20 +537,20 @@ namespace GodotPCKExplorer
                     res = pckReader.OpenFile(exeFile, false, readOnlyHeaderGodot4: true, logFileNamesProgress: false, cancellationToken: cancellationToken);
                     if (!res)
                     {
-                        progress?.ShowMessage($"The file does not contain '.pck' inside", "Error", MessageType.Error);
+                        progress?.ShowMessage($"此檔案不包含嵌入式 PCK。", "錯誤", MessageType.Error);
                         return false;
                     }
                     to_write = pckReader.PCK_StartPosition;
 
                     if (!pckReader.PCK_Embedded)
                     {
-                        progress?.ShowMessage($"The selected file is a regular '.pck'.\nOperation is not required..", "Error", MessageType.Error);
+                        progress?.ShowMessage($"選取的檔案是一般 .pck 檔案，無須執行此操作。", "錯誤", MessageType.Error);
                         return false;
                     }
 
-                    if (outFile == exeFile)
+                    if (outFile != null && PathsEqual(outFile, exeFile))
                     {
-                        progress?.ShowMessage($"The path to the new file cannot be equal to the original file", "Error", MessageType.Error);
+                        progress?.ShowMessage("輸出 PCK 路徑不可與來源執行檔相同。", "錯誤", MessageType.Error);
                         return false;
                     }
 
@@ -518,7 +560,7 @@ namespace GodotPCKExplorer
                         if (pckReader.RipPCKFileFromExe(outFile))
                         {
                             if (showMessage)
-                                progress?.ShowMessage($"Extracting the '.pck' file from another file is complete.", "Progress", MessageType.Info);
+                                progress?.ShowMessage($"已完成從其他檔案擷取 PCK。", "進度", MessageType.Info);
                         }
                         else
                         {
@@ -529,71 +571,63 @@ namespace GodotPCKExplorer
 
                 if (res && outFile == null)
                 {
-                    // create backup
-                    var oldExeFile = Path.ChangeExtension(exeFile, "old" + Path.GetExtension(exeFile));
+                    // Keep a backup, but build the shortened executable in a sibling temporary
+                    // file and atomically replace the original only after the copy completes.
+                    string oldExeFile = Path.ChangeExtension(exeFile, "old" + Path.GetExtension(exeFile));
+                    string? tempExeFile = null;
                     try
                     {
                         if (File.Exists(oldExeFile))
                             File.Delete(oldExeFile);
-                        File.Move(exeFile, oldExeFile);
-                    }
-                    catch (Exception ex)
-                    {
-                        progress?.ShowMessage("Unable to create a backup copy of the file:\n" + ex.Message, "Error", MessageType.Error);
-                        progress?.Log(ex.StackTrace);
-                        return false;
-                    }
+                        File.Copy(exeFile, oldExeFile, false);
 
-                    BinaryReader? exeOld = null;
-                    BinaryWriter? exeNew = null;
+                        string directory = Path.GetDirectoryName(Path.GetFullPath(exeFile))
+                            ?? throw new ArgumentException("執行檔路徑沒有上層資料夾。", nameof(exeFile));
+                        tempExeFile = Path.Combine(directory, ".godotpck-" + Guid.NewGuid().ToString("N") + ".tmp");
 
-                    // copy only exe part
-                    try
-                    {
-                        exeOld = new BinaryReader(File.OpenRead(oldExeFile));
-                        exeNew = new BinaryWriter(File.OpenWrite(exeFile));
-                        while (to_write > 0)
+                        using (var source = new BinaryReader(File.Open(exeFile, FileMode.Open, FileAccess.Read, FileShare.Read)))
+                        using (var target = new BinaryWriter(File.Open(tempExeFile, FileMode.CreateNew, FileAccess.Write, FileShare.None)))
                         {
-                            var read = exeOld.ReadBytes(Math.Min(PCKUtils.BUFFER_MAX_SIZE, (int)to_write));
-                            exeNew.Write(read);
-                            to_write -= read.Length;
-                        }
-                        exeOld.Close();
-                        exeNew.Close();
-                    }
-                    catch (Exception ex)
-                    {
-                        exeOld?.Close();
-                        exeNew?.Close();
+                            long remaining = to_write;
+                            byte[] buffer = new byte[PCKUtils.BUFFER_MAX_SIZE];
+                            while (remaining > 0)
+                            {
+                                if (cancellationToken?.IsCancellationRequested ?? false)
+                                    return false;
 
-                        // restore backup
-                        try
-                        {
-                            if (File.Exists(exeFile))
-                                File.Delete(exeFile);
-                            File.Move(oldExeFile, exeFile);
-                        }
-                        catch (Exception e)
-                        {
-                            progress?.Log("[Error] Can't restore backup file.\n" + e.Message);
-                            progress?.Log(e.StackTrace);
+                                int count = (int)Math.Min(buffer.Length, remaining);
+                                PCKUtils.ReadExactly(source.BaseStream, buffer, 0, count);
+                                target.Write(buffer, 0, count);
+                                remaining -= count;
+                            }
+                            target.Flush();
                         }
 
-                        progress?.ShowMessage(ex, MessageType.Error);
-                        return false;
-                    }
-                    if (showMessage)
-                        progress?.ShowMessage($"Removing '.pck' from another file is completed. The original file is renamed to \"{oldExeFile}\"", "Progress", MessageType.Info);
+                        if (cancellationToken?.IsCancellationRequested ?? false)
+                            return false;
 
-                    // remove backup
-                    try
-                    {
+                        File.Replace(tempExeFile, exeFile, null, true);
+                        tempExeFile = null;
+
+                        if (showMessage)
+                            progress?.ShowMessage($"已移除嵌入式 PCK。原始檔案備份為「{oldExeFile}」。", "進度", MessageType.Info);
+
                         if (removeBackup)
                             File.Delete(oldExeFile);
                     }
                     catch (Exception ex)
                     {
                         progress?.ShowMessage(ex, MessageType.Error);
+                        progress?.Log(ex);
+                        return false;
+                    }
+                    finally
+                    {
+                        if (tempExeFile != null)
+                        {
+                            try { File.Delete(tempExeFile); }
+                            catch (Exception cleanupException) { progress?.Log(cleanupException); }
+                        }
                     }
                 }
 
@@ -601,7 +635,7 @@ namespace GodotPCKExplorer
             }
             else
             {
-                progress?.ShowMessage($"Specified file does not exists! '{exeFile}'", "Error", MessageType.Error);
+                progress?.ShowMessage($"指定的檔案不存在：「{exeFile}」", "錯誤", MessageType.Error);
             }
             return false;
         }
@@ -629,11 +663,11 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public static bool Merge(string pckFile, string exeFile, bool removeBackup = false, CancellationToken? cancellationToken = null)
         {
-            progress?.Log("Merge PCK started");
-            progress?.Log($"Input file: {pckFile}");
-            progress?.Log($"Output file: {exeFile}");
+            progress?.Log("合併 PCK 開始");
+            progress?.Log($"輸入檔案：{pckFile}");
+            progress?.Log($"輸出檔案：{exeFile}");
 
-            if (File.Exists(pckFile))
+            if (File.Exists(pckFile) && File.Exists(exeFile))
             {
                 using var pckReader = new PCKReader();
 
@@ -641,14 +675,14 @@ namespace GodotPCKExplorer
                 if (!res)
                 {
                     pckReader.Close();
-                    progress?.ShowMessage($"Unable to open PCK file", "Error", MessageType.Error);
+                    progress?.ShowMessage($"無法開啟 PCK 檔案。", "錯誤", MessageType.Error);
                     return false;
                 }
 
-                if (exeFile == pckFile)
+                if (PathsEqual(exeFile, pckFile))
                 {
                     pckReader.Close();
-                    progress?.ShowMessage($"The path to the new file cannot be equal to the original file", "Error", MessageType.Error);
+                    progress?.ShowMessage("輸出檔案不可與來源 PCK 相同。", "錯誤", MessageType.Error);
                     return false;
                 }
 
@@ -663,7 +697,7 @@ namespace GodotPCKExplorer
                 catch (Exception ex)
                 {
                     pckReader.Close();
-                    progress?.ShowMessage("Unable to create a backup copy of the file:\n" + ex.Message, "Error", MessageType.Error);
+                    progress?.ShowMessage("無法建立檔案備份：\n" + ex.Message, "錯誤", MessageType.Error);
                     progress?.Log(ex.StackTrace);
                     return false;
                 }
@@ -671,7 +705,7 @@ namespace GodotPCKExplorer
                 // merge
                 if (exeFile != null)
                     if (pckReader.MergePCKFileIntoExe(exeFile, cancellationToken))
-                        progress?.ShowMessage($"Merging '.pck' into another file is complete.", "Progress", MessageType.Info);
+                        progress?.ShowMessage($"已完成將 PCK 合併至其他檔案。", "進度", MessageType.Info);
                     else
                     {
                         pckReader.Close();
@@ -685,7 +719,7 @@ namespace GodotPCKExplorer
                         }
                         catch (Exception ex)
                         {
-                            progress?.Log("[Error] Can't restore backup file.\n" + ex.Message);
+                            progress?.Log("[錯誤] 無法還原備份檔案。\n" + ex.Message);
                             progress?.Log(ex.StackTrace);
                         }
 
@@ -707,7 +741,8 @@ namespace GodotPCKExplorer
             }
             else
             {
-                progress?.ShowMessage($"Specified file does not exists! '{pckFile}'", "Error", MessageType.Error);
+                string missing = !File.Exists(pckFile) ? pckFile : exeFile;
+                progress?.ShowMessage($"指定的檔案不存在：「{missing}」。", "錯誤", MessageType.Error);
             }
             return false;
         }
@@ -722,46 +757,63 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public static bool Split(string exeFile, string? newExeName = null, bool removeBackup = true, CancellationToken? cancellationToken = null)
         {
-            progress?.Log("Split PCK started");
-            progress?.Log($"Input file: {exeFile}");
+            progress?.Log("分割 PCK 開始");
+            progress?.Log($"輸入檔案：{exeFile}");
 
             if (File.Exists(exeFile))
             {
                 var name = exeFile;
                 if (newExeName != null)
                 {
-                    name = newExeName;
+                    name = Path.GetFullPath(newExeName);
 
-                    if (name == exeFile)
+                    if (PathsEqual(name, exeFile))
                     {
-                        progress?.ShowMessage($"The new pair cannot be named the same as the original file: {newExeName}", "Error", MessageType.Error);
+                        progress?.ShowMessage($"新產生的檔案組不可與原始檔案同名：{newExeName}", "錯誤", MessageType.Error);
+                        return false;
+                    }
+                    if (File.Exists(name))
+                    {
+                        progress?.ShowMessage($"目的檔案已存在：「{name}」。", "錯誤", MessageType.Error);
                         return false;
                     }
 
                     try
                     {
-                        PCKUtils.CreateDirectoryAndCheckAccess(Path.GetDirectoryName(name));
+                        string destinationDirectory = Path.GetDirectoryName(name)
+                            ?? throw new ArgumentException("目的檔案沒有有效的上層資料夾。", nameof(newExeName));
+                        PCKUtils.CreateDirectoryAndCheckAccess(destinationDirectory);
 
-                        if (File.Exists(name))
-                            File.Delete(name);
-
-                        progress?.Log($"[Info] Progress: Copying the original file to {name}");
-                        File.Copy(exeFile, name);
+                        progress?.Log($"[資訊] 進度：正在將原始檔案複製至 {name}");
+                        File.Copy(exeFile, name, false);
                     }
                     catch (Exception ex)
                     {
                         progress?.ShowMessage(ex, MessageType.Error);
                         return false;
                     }
-
                 }
 
                 var pckName = Path.ChangeExtension(name, ".pck");
+                if (PathsEqual(pckName, exeFile) || PathsEqual(pckName, name))
+                {
+                    progress?.ShowMessage("產生的 PCK 路徑與執行檔路徑衝突。", "錯誤", MessageType.Error);
+                    if (newExeName != null && File.Exists(name))
+                        File.Delete(name);
+                    return false;
+                }
+                if (File.Exists(pckName))
+                {
+                    progress?.ShowMessage($"目的 PCK 檔案已存在：「{pckName}」。", "錯誤", MessageType.Error);
+                    if (newExeName != null && File.Exists(name))
+                        File.Delete(name);
+                    return false;
+                }
                 if (Rip(name, pckName, false, false, cancellationToken))
                 {
                     if (Remove(name, removeBackup, false, cancellationToken))
                     {
-                        progress?.ShowMessage($"Split finished. Original file: \"{exeFile}\".\nNew files: \"{name}\" and \"{pckName}\"", "Progress", MessageType.Info);
+                        progress?.ShowMessage($"分割完成。原始檔案：「{exeFile}」。\n新檔案：「{name}」及「{pckName}」", "進度", MessageType.Info);
                         return true;
                     }
                 }
@@ -769,7 +821,7 @@ namespace GodotPCKExplorer
                 // remove new broken files
                 if (newExeName != null)
                 {
-                    progress?.Log($"Attempt to delete a new pair of broken files: \"{name}\" \"{pckName}\"");
+                    progress?.Log($"嘗試刪除損毀的新檔案組：「{name}」及「{pckName}」");
                     try
                     {
                         if (File.Exists(name))
@@ -796,7 +848,7 @@ namespace GodotPCKExplorer
             }
             else
             {
-                progress?.ShowMessage($"Specified file does not exists! '{exeFile}'", "Error", MessageType.Error);
+                progress?.ShowMessage($"指定的檔案不存在：「{exeFile}」", "錯誤", MessageType.Error);
             }
             return false;
         }

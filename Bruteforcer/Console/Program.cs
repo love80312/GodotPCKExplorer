@@ -29,7 +29,7 @@ namespace PCKBruteforcer.Cmd
         {
             // InvariantCulture for console and UI
             Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
-            Thread.CurrentThread.CurrentUICulture = CultureInfo.InvariantCulture;
+            Thread.CurrentThread.CurrentUICulture = CultureInfo.GetCultureInfo("zh-TW");
 
             if (!Directory.Exists(GlobalConstants.AppDataPath))
                 Directory.CreateDirectory(GlobalConstants.AppDataPath);
@@ -57,18 +57,17 @@ namespace PCKBruteforcer.Cmd
             Log("\n" + HelpText);
         }
 
-        static readonly string HelpText = @"PCK Bruteforcer allows you to find the encryption key hidden in Godot executables.
-This program does not guarantee that the key will be found,
-as the developer may have used a custom build of Godot and hidden the key differently.
-Encryption is only verified with PCK for Godot 4.
+        static readonly string HelpText = @"PCK 金鑰搜尋器可用來搜尋隱藏在 Godot 執行檔中的加密金鑰。
+本程式不保證一定能找到金鑰，因為遊戲開發者可能使用自訂版 Godot，並以不同方式隱藏金鑰。
+目前只驗證 Godot 4 的 PCK 加密格式。
 
-Paths and other arguments must be without spaces or inside quotes: ""some path""
+路徑或其他含空格的引數必須用雙引號括住，例如：""some path""
 
-{} - Optional arguments
+{} 表示選用引數
 
-Examples of valid commands:
--b	Start bruteforce
-	-b [path to game executable] [path to pack] {start byte, -1 is auto} {end byte, -1} {threads, -1} {load encrypted in memory}
+有效指令範例：
+-b	開始搜尋金鑰
+	-b [遊戲執行檔路徑] [PCK 路徑] {起始位元組，-1 表示自動} {結束位元組，-1 表示自動} {執行緒數，-1 表示自動} {是否將加密資料載入記憶體}
 	-b C:/Game.exe C:/Game.pck
 	-b C:/Game.exe C:/Game.pck 50535488 57535488 4 false
 ";
@@ -88,7 +87,7 @@ Examples of valid commands:
 
             if (threadsCount == -1)
             {
-                threadsCount = Environment.ProcessorCount - 1;
+                threadsCount = Math.Max(Environment.ProcessorCount - 1, 1);
             }
 
             var cancellationToken = new CancellationTokenSource();
@@ -100,7 +99,7 @@ Examples of valid commands:
                     setOutputText_cb: (t) => { if (!ProgressReporterBrute.DisableLogs) Log(t); },
                     log_cb: (t) => Log(t),
                     logException_cb: (ex) => Log(ex),
-                    reportProgress_cb: (d) => Log($"{d.ProgressPercent:F2}%, Estimated: {(d.RemainingTime + d.ElapsedTime):hh\\:mm\\:ss}, Remaining: {d.RemainingTime:hh\\:mm\\:ss}, Elapsed: {d.ElapsedTime:hh\\:mm\\:ss}"),
+                    reportProgress_cb: (d) => Log($"{d.ProgressPercent:F2}%，預估總計：{(d.RemainingTime + d.ElapsedTime):hh\\:mm\\:ss}，剩餘：{d.RemainingTime:hh\\:mm\\:ss}，已耗時：{d.ElapsedTime:hh\\:mm\\:ss}"),
                     foundAlert_cb: (res) => { ProgressReporterBrute.DisableLogs = true; ExitCode = 0; resultData = res; },
                     finished_cb: null
                     )
@@ -111,15 +110,15 @@ Examples of valid commands:
             bruteforcer.Start(exe, pck, startAdr, endAdr, threadsCount, inMemory, cancellationToken);
 
             ProgressReporterBrute.DisableLogs = false;
-            Log("Finished.");
+            Log("執行完成。");
 
             if (resultData.found)
             {
-                Log($"Encryption key found: {resultData.key}");
+                Log($"找到加密金鑰：{resultData.key}");
             }
             else
             {
-                Log("Encryption key not found.");
+                Log("找不到加密金鑰。");
             }
 
             return true;

@@ -13,7 +13,7 @@ namespace GodotPCKExplorer.UI
     public class Utils
     {
         // Source: https://stackoverflow.com/a/14488941
-        static readonly string[] SizeSuffixes = { "bytes", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB" };
+        static readonly string[] SizeSuffixes = { "位元組", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB" };
 
         public static string SizeSuffix(Int64 value, int decimalPlaces = 1)
         {

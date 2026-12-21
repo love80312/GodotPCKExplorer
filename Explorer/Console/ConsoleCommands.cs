@@ -1,4 +1,4 @@
-#if CONSOLE_BUILD
+﻿#if CONSOLE_BUILD
 using GodotPCKExplorer.Cmd;
 using System.Diagnostics;
 using System.Reflection;
@@ -45,7 +45,7 @@ namespace GodotPCKExplorer.Cmd
                 Log(ex);
             }
 
-            var help = () => { Log("Please specify which action you want to run."); HelpCommand(); };
+            var help = () => { Log("請指定要執行的動作。"); HelpCommand(); };
 
             if (args.Length > 0)
             {
@@ -88,26 +88,25 @@ namespace GodotPCKExplorer.Cmd
 
         static void LogHelpText()
         {
-            string helpText = @"Godot can embed '.pck' files into other files.
-Therefore, GodotPCKExplorer can open both '.pck' and files with embedded 'pck'.
+            string helpText = @"Godot 可以將 .pck 檔案嵌入其他檔案。
+因此，Godot PCK Explorer 不僅能開啟 .pck，也能開啟含有內嵌 PCK 的檔案。
 
-Paths and other arguments must be without spaces or inside quotes: ""some path""
-The PACK_VERSION in the version can be:
-	1 for Godot 3 (possibly older versions)
-	2 for Godot 4.0-4.4
-	3 for Godot 4.5+
-Encryption only works with '.pck' for Godot 4.
+路徑或其他含空格的引數必須用雙引號括住，例如：""some path""
+版本中的 PACK_VERSION 對應如下：
+	1：Godot 3（可能也包含更早版本）
+	2：Godot 4.0–4.4
+	3：Godot 4.5 以上
+加密功能目前僅適用於 Godot 4 的 .pck。
 
-{} - Optional arguments
+{} 表示選用引數
 
-Examples of valid commands:
+有效指令範例：
 ";
-
 #if !CONSOLE_BUILD
             if (Environment.OSVersion.Platform == PlatformID.Win32NT)
             {
-                helpText += @"-o	Open pack file using UI
-	-o [path to pack] {[encryption key]}
+                helpText += @"-o	使用圖形介面開啟 PCK
+	-o [PCK 檔案路徑] {[加密金鑰]}
 	-o C:/Game.exe
 	-o C:/Game.pck
 
@@ -116,65 +115,65 @@ Examples of valid commands:
 #endif
 
 #if CONSOLE_BUILD
-            helpText += @"-i	Show pack file info
-	-i [path to pack]
+            helpText += @"-i	顯示封裝檔資訊
+	-i [PCK 檔案路徑]
 	-i C:/Game.exe
 	-i C:/Game.pck
-	
--l	Show pack file info with a list of packed files
-	-l [path to pack] {[encryption key]}
+
+-l	顯示封裝檔資訊及檔案清單
+	-l [PCK 檔案路徑] {[加密金鑰]}
 	-l C:/Game.exe
 	-l C:/Game.pck
 
--e	Extract content from a pack to a folder. Automatically overwrites existing files
-	Instead of the key, you can specify ""skip"" or ""encrypted"" to skip or extract files without decryption, respectively
-	-e [path to pack] [path to output folder] {[encryption key]}
-	-e C:/Game.exe ""C:/Path with Spaces"" 
+-e	將封裝內容解壓至資料夾，並自動覆寫既有檔案
+	可用 ""skip"" 或 ""encrypted"" 代替金鑰，分別代表略過加密檔案或不解密直接匯出
+	-e [PCK 檔案路徑] [輸出資料夾路徑] {[加密金鑰]}
+	-e C:/Game.exe ""C:/Path with Spaces""
 	-e C:/Game.pck Output_dir 7FDBF68B69B838194A6F1055395225BBA3F1C5689D08D71DCD620A7068F61CBA
 	-e C:/Game.pck Output_dir skip
 	-e C:/Game.pck Output_dir encrypted
 
--es	Extract like -e but Skip existing files
+-es	與 -e 相同，但略過已存在的檔案
 
--p	Pack content of folder into .pck file
-	The version should be in this format: PACK_VERSION.GODOT_MINOR._MAJOR._PATCH
-	-p [folder] [output pack file] [version] {[path prefix]} {[encryption key]} {[encryption: both|index|files]}
+-p	將資料夾內容封裝成 .pck 檔案
+	版本格式：PACK_VERSION.GODOT_MINOR._MAJOR._PATCH
+	-p [資料夾] [輸出 PCK 檔案] [版本] {[路徑前綴]} {[加密金鑰]} {[加密範圍：both|index|files]}
 	-p ""C:/Directory with files"" C:/Game_New.pck 1.3.2.0
 	-p ""C:/Directory with files"" C:/Game_New.pck 2.4.0.1 ""some/prefix/dir/""
 	-p ""C:/Directory with files"" C:/Game_New.pck 3.4.5.1 """" 7FDBF68B69B838194A6F1055395225BBA3F1C5689D08D71DCD620A7068F61CBA files
 
--pe	Pack Embedded. Equal to -p, but embed '.pck' into target file
-	-pe [folder] [exe to pack into] [version] {[path prefix]} {[encryption key]} {[encryption: both|index|files]}
+-pe	嵌入式封裝：功能與 -p 相同，但會將 .pck 嵌入目標檔案
+	-pe [資料夾] [目標執行檔] [版本] {[路徑前綴]} {[加密金鑰]} {[加密範圍：both|index|files]}
 	-pe ""C:/Directory with files"" C:/Game.exe 1.3.2.0 ""mod_folder/""
 
--pc	Copy the contents of '.pck' file into a new '.pck' file and patch it with the contents of the folder. Similar to -p
-	Encryption and prefix are applied only to the contents of the folder.
-	-pc [input pck] [folder] [output pack file] [version] {[path prefix]} {[encryption key]} {[encryption: both|index|files]}
+-pc	將來源 .pck 的內容複製到新 PCK，再套用資料夾中的修補檔案；其餘行為與 -p 類似
+	加密及路徑前綴只會套用至資料夾中的檔案
+	-pc [來源 PCK] [資料夾] [輸出 PCK] [版本] {[路徑前綴]} {[加密金鑰]} {[加密範圍：both|index|files]}
 	-pc C:/Game.pck ""C:/Directory with modified files"" C:/Game_New.pck 2.4.3.0 ""some/prefix/dir/""
 
--pce	Equal to -pc, but embed '.pck' into target file
-	-pce [input pck] [folder] [exe to pack into] [version] {[path prefix]} {[encryption key]} {[encryption: both|index|files]}
+-pce	與 -pc 相同，但會將新 PCK 嵌入目標檔案
+	-pce [來源 PCK] [資料夾] [目標執行檔] [版本] {[路徑前綴]} {[加密金鑰]} {[加密範圍：both|index|files]}
 	-pce C:/Game.pck ""C:/Directory with files"" C:/Game.exe 2.4.3.0 ""mod_folder/""
 
--m	Merge pack into target file. So you can copy the '.pck' from one file to another
-	-m [path to pack] [file to merge into]
+-m	將 PCK 合併至目標檔案，例如將一個檔案中的 .pck 複製至另一個檔案
+	-m [來源 PCK 或含內嵌 PCK 的檔案] [合併目標檔案]
 	-m C:/Game.pck C:/Game.exe
 	-m C:/GameEmbedded.exe C:/Game.exe
 
--r	Rip '.pck' from file
-	If the output file is not specified, it will just be deleted from the original file
-	Otherwise, it will be extracted without changing the original file
-	-r [path to file] {[output pack file]}
+-r	從檔案擷取 .pck
+	若未指定輸出檔案，會直接從原始檔案移除內嵌 PCK
+	若有指定輸出檔案，則會擷取 PCK，且不修改原始檔案
+	-r [檔案路徑] {[輸出 PCK 檔案]}
 	-r C:/Game.exe C:/Game.pck
 	-r C:/Game.exe
 
--s	Split file with embedded '.pck' into two separated files
-	-s [path to file] {[path to the new file (this name will also be used for '.pck')]}
+-s	將含內嵌 PCK 的檔案分割成兩個獨立檔案
+	-s [檔案路徑] {[新檔案路徑（也會用於命名 PCK）]}
 	-s C:/Game.exe ""C:/Out Folder/NewGameSplitted.exe""
 	-s C:/Game.exe
 
--c	Change version of the '.pck'
-	-c [path to pck] [new version]
+-c	變更 .pck 的版本資訊
+	-c [PCK 檔案路徑] [新版本]
 	-c C:/Game.pck 1.3.4.1
 	-c C:/Game.exe 2.4.0.2
 ";
@@ -197,7 +196,7 @@ Examples of valid commands:
         {
             runWithArgs = true;
 
-            Log("Help:");
+            Log("說明：");
             LogHelpText();
             return;
 
@@ -252,7 +251,7 @@ Examples of valid commands:
         {
             if (!PCKUtils.HexStringValidate(key, 256 / 8))
             {
-                LogErr("Invalid encryption key provided!");
+                LogErr("提供的加密金鑰格式不正確！");
                 return false;
             }
             return true;
@@ -282,7 +281,7 @@ Examples of valid commands:
                 }
                 else
                 {
-                    LogErrHelp("Path to the file not specified! Or incorrect number of arguments specified!");
+                    LogErrHelp("未指定檔案路徑，或引數數量不正確！");
                     return;
                 }
             }
@@ -337,7 +336,7 @@ Examples of valid commands:
                 }
                 else
                 {
-                    LogErrHelp($"Invalid number of arguments! Expected 3 or 4, but got {args.Length}");
+                    LogErrHelp($"引數數量不正確！預期為 3 或 4 個，實際收到 {args.Length} 個。");
                     return;
                 }
             }
@@ -401,7 +400,7 @@ Examples of valid commands:
 
                                 if (!encyptionTypes.Contains(encType))
                                 {
-                                    LogErr($"Invalid encryption type: {encType}. Only \"both\", \"index\" and \"files\" can be used as encryption mode.");
+                                    LogErr($"加密範圍「{encType}」無效，只能使用「both」、「index」或「files」。");
                                     return;
                                 }
                             }
@@ -410,7 +409,7 @@ Examples of valid commands:
                 }
                 else
                 {
-                    LogErrHelp($"Invalid number of arguments! Expected from {min_args} to {max_args}, but got {args.Length}");
+                    LogErrHelp($"引數數量不正確！預期為 {min_args} 到 {max_args} 個，實際收到 {args.Length} 個。");
                     return;
                 }
             }
@@ -463,14 +462,14 @@ Examples of valid commands:
 
                         if (args.Length > idx)
                         {
-                            LogErrHelp($"Invalid number of arguments! Expected 2 or 3, but got {args.Length}");
+                            LogErrHelp($"引數數量不正確！預期為 2 或 3 個，實際收到 {args.Length} 個。");
                             return;
                         }
                     }
                 }
                 else
                 {
-                    LogErrHelp($"Path to the file or directory not specified!");
+                    LogErrHelp($"未指定檔案或資料夾路徑！");
                     return;
                 }
             }
@@ -500,7 +499,7 @@ Examples of valid commands:
                 }
                 else
                 {
-                    LogErrHelp($"Invalid number of arguments! Expected 3, but got {args.Length}");
+                    LogErrHelp($"引數數量不正確！預期為 3 個，實際收到 {args.Length} 個。");
                     return;
                 }
             }
@@ -531,13 +530,13 @@ Examples of valid commands:
 
                     if (args.Length > 3)
                     {
-                        LogErrHelp($"Invalid number of arguments! Expected 2 or 3, but got {args.Length}");
+                        LogErrHelp($"引數數量不正確！預期為 2 或 3 個，實際收到 {args.Length} 個。");
                         return;
                     }
                 }
                 else
                 {
-                    LogErrHelp($"Path to the file not specified!");
+                    LogErrHelp($"未指定檔案路徑。");
                     return;
                 }
             }
@@ -567,7 +566,7 @@ Examples of valid commands:
                 }
                 else
                 {
-                    LogErrHelp($"Invalid number of arguments! Expected 3, but got {args.Length}");
+                    LogErrHelp($"引數數量不正確！預期為 3 個，實際收到 {args.Length} 個。");
                     return;
                 }
             }
@@ -652,7 +651,7 @@ Examples of valid commands:
                     else
                     {
                         ExitCode = 1;
-                        throw new NotImplementedException("The UI is only supported on Windows");
+                        throw new NotImplementedException("圖形介面目前僅支援 Windows。");
                     }
 #else
                     runWithArgs = false;
@@ -666,12 +665,12 @@ Examples of valid commands:
                 }
                 else
                 {
-                    LogErr($"Specified file does not exists! '{path}'");
+                    LogErr($"指定的檔案不存在：'{path}'");
                 }
             }
             else
             {
-                LogErr($"No path specified");
+                LogErr($"未指定路徑。");
             }
         }
     }

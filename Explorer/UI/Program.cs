@@ -83,7 +83,7 @@ namespace GodotPCKExplorer.UI
 
             // InvariantCulture for console and UI
             Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
-            Thread.CurrentThread.CurrentUICulture = CultureInfo.InvariantCulture;
+            Thread.CurrentThread.CurrentUICulture = CultureInfo.GetCultureInfo("zh-TW");
 
             Application.EnableVisualStyles();
 
@@ -117,7 +117,7 @@ namespace GodotPCKExplorer.UI
         #region Logs
         public static void LogProgress(string operation, string txt)
         {
-            logger.Write($"[Progress] {operation}: {txt}");
+            logger.Write($"[進度] {operation}：{txt}");
         }
 
         public static void LogProgress(string operation, int number, string? customPrefix = null)
@@ -134,16 +134,32 @@ namespace GodotPCKExplorer.UI
 
                 if (progressBar != null && progressBar.Created)
                 {
-                    if (progressBar.InvokeRequired)
+                    var currentProgress = progressBar;
+                    if (currentProgress != null && !currentProgress.IsDisposed && currentProgress.IsHandleCreated)
                     {
-                        progressBar.BeginInvoke(new Action(() =>
+                        try
                         {
-                            progressBar.ReportProgress(operation, number, customPrefix);
-                        }));
-                    }
-                    else
-                    {
-                        progressBar.ReportProgress(operation, number, customPrefix);
+                            if (currentProgress.InvokeRequired)
+                            {
+                                currentProgress.BeginInvoke(new Action(() =>
+                                {
+                                    if (!currentProgress.IsDisposed)
+                                        currentProgress.ReportProgress(operation, number, customPrefix);
+                                }));
+                            }
+                            else
+                            {
+                                currentProgress.ReportProgress(operation, number, customPrefix);
+                            }
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // Ignore callbacks queued after the progress window was disposed.
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // The progress window may be closing while a worker reports progress.
+                        }
                     }
                 }
             }
@@ -165,6 +181,33 @@ namespace GodotPCKExplorer.UI
 
             if (!CMDMode)
             {
+                // Worker-thread errors must be shown on the UI thread. Invoke is safe here
+                // because BackgroundProgress no longer blocks its UI thread with Thread.Join.
+                Control? uiControl = progressBar != null && !progressBar.IsDisposed && progressBar.IsHandleCreated
+                    ? progressBar
+                    : mainForm != null && !mainForm.IsDisposed && mainForm.IsHandleCreated
+                        ? mainForm
+                        : null;
+
+                if (uiControl != null && uiControl.InvokeRequired)
+                {
+                    try
+                    {
+                        return (DialogResult)uiControl.Invoke(new Func<DialogResult>(() =>
+                            ShowMessage(text, title, messageType, boxButtons, defaultRes)));
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        Log($"[MSG {messageType}] \"{title}\": UI 已釋放，略過對話方塊。");
+                        return defaultRes;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        Log($"[MSG {messageType}] \"{title}\": UI 已關閉，略過對話方塊。");
+                        return defaultRes;
+                    }
+                }
+
                 MessageBoxIcon icon = MessageBoxIcon.None;
                 switch (messageType)
                 {
@@ -224,7 +267,7 @@ namespace GodotPCKExplorer.UI
 
             logger.DuplicateToConsole = true;
             if (!IsConsoleVisible)
-                Log("The console is displayed. The following logs will be duplicated into it!");
+                Log("已顯示主控台，後續記錄也會同步顯示於主控台。");
             IsConsoleVisible = true;
         }
 
@@ -233,7 +276,7 @@ namespace GodotPCKExplorer.UI
             ShowWindow(GetConsoleWindow(), SW_HIDE);
 
             if (IsConsoleVisible)
-                Log("The console is hidden. The following logs will only be written to a file!");
+                Log("已隱藏主控台，後續記錄只會寫入記錄檔。");
             logger.DuplicateToConsole = false;
             IsConsoleVisible = false;
         }
@@ -242,7 +285,8 @@ namespace GodotPCKExplorer.UI
         {
             void action(CancellationToken ct)
             {
-                Thread.CurrentThread.Name = $"{Path.GetFileName(_file)}::{_func}::{_line}";
+                if (Thread.CurrentThread.Name == null)
+                    Thread.CurrentThread.Name = $"{Path.GetFileName(_file)}::{_func}::{_line}";
 
                 // Do work
                 try

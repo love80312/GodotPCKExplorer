@@ -18,7 +18,7 @@ namespace GodotPCKExplorer.UI
         {
             if (!string.IsNullOrWhiteSpace(tb_key.Text) && !PCKUtils.HexStringValidate(tb_key.Text, 256 / 8))
             {
-                Program.ShowMessage($"The key\n\"{tb_key.Text}\"\nis not a valid key!\nThe key must be valid AES 256 bits.", "Invalid key");
+                Program.ShowMessage($"金鑰「{tb_key.Text}」無效！\n金鑰必須是有效的 AES-256 金鑰。", "無效的金鑰");
                 return;
             }
 

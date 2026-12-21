@@ -1,4 +1,4 @@
-using GodotPCKExplorer;
+﻿using GodotPCKExplorer;
 using System.Drawing;
 using System.Text;
 
@@ -114,24 +114,38 @@ namespace PCKBruteforcer
 
         public void Start(string exe, string pck, long startAdr, long endAdr, int threadsCount, bool inMemory, CancellationTokenSource ct)
         {
-            if (!PCKActions.ValidateMbedTLS())
-            {
-                Log("Encryption library not loaded or loaded incorrectly! Unable to continue.");
-                return;
-            }
-
-            Thread.CurrentThread.Name = $"{nameof(Bruteforcer)} main";
             bool use_custom_output = false;
             DateTime start_time = DateTime.UtcNow;
             double max_time = TimeSpan.FromHours(999).TotalSeconds;
             string ex_text = string.Empty;
-
             try
             {
-                if (startAdr > endAdr)
+                if (Thread.CurrentThread.Name == null)
+                    Thread.CurrentThread.Name = $"{nameof(Bruteforcer)} main";
+
+                if (threadsCount <= 0)
+                    throw new ArgumentOutOfRangeException(nameof(threadsCount), "執行緒數量必須大於零。");
+                if (ct == null)
+                    throw new ArgumentNullException(nameof(ct));
+                if (!PCKActions.ValidateMbedTLS())
                 {
                     use_custom_output = true;
-                    SetOutputText("The start address cannot be greater than the end address.");
+                    SetOutputText("加密程式庫未載入或載入異常，無法繼續。");
+                    return;
+                }
+
+                if (startAdr < 0 || endAdr < 0 || startAdr > endAdr)
+                {
+                    use_custom_output = true;
+                    SetOutputText("選取的搜尋位址範圍無效。");
+                    return;
+                }
+
+                long exeLength = new FileInfo(exe).Length;
+                if (startAdr > exeLength || endAdr > exeLength)
+                {
+                    use_custom_output = true;
+                    SetOutputText("選取的搜尋範圍超出執行檔大小。");
                     return;
                 }
 
@@ -149,23 +163,46 @@ namespace PCKBruteforcer
 
                 using (PCKReader pck_reader = new())
                 {
-                    pck_reader.OpenFile(pck,
+                    // Read the header first. An encrypted index cannot be parsed until its key
+                    // is known, but the Bruteforcer is specifically searching for that key.
+                    if (!pck_reader.OpenFile(pck,
                                      show_NotPCKError: true,
-                                     readOnlyHeaderGodot4: false,
+                                     readOnlyHeaderGodot4: true,
                                      logFileNamesProgress: false,
-                                     cancellationToken: ct.Token);
+                                     cancellationToken: ct.Token))
+                    {
+                        use_custom_output = true;
+                        SetOutputText("無法開啟指定的 PCK 檔案。");
+                        return;
+                    }
+
+                    if (!pck_reader.IsEncryptedIndex)
+                    {
+                        // The index is readable, so reopen it fully to obtain encrypted file entries.
+                        pck_reader.Close();
+                        if (!pck_reader.OpenFile(pck,
+                                         show_NotPCKError: true,
+                                         readOnlyHeaderGodot4: false,
+                                         logFileNamesProgress: false,
+                                         cancellationToken: ct.Token))
+                        {
+                            use_custom_output = true;
+                            SetOutputText("無法讀取 PCK 檔案索引。");
+                            return;
+                        }
+                    }
 
                     if (pck_reader.PCK_Version.Pack < (int)PCKUtils.PACK_VERSION.Godot_4)
                     {
                         use_custom_output = true;
-                        SetOutputText("Unsupported PCK version.");
+                        SetOutputText("不支援此 PCK 版本。");
                         return;
                     }
 
                     if (!pck_reader.IsEncrypted)
                     {
                         use_custom_output = true;
-                        SetOutputText("File is not encrypted.");
+                        SetOutputText("檔案未加密。");
                         return;
                     }
 
@@ -182,10 +219,12 @@ namespace PCKBruteforcer
                     if (pck_reader.Files.Count > 0)
                     {
                         // Find only encrypted files
-                        var enc_files = pck_reader.Files.Where((f) => f.Value.IsEncrypted);
+                        // Empty encrypted files cannot validate a candidate key: their plaintext MD5
+                        // is constant regardless of the decrypted bytes. Require a non-empty sample.
+                        var enc_files = pck_reader.Files.Where((f) => f.Value.IsEncrypted && f.Value.Size > 0).ToList();
 
                         // First, find small files between 5KB and 1MB in size to have enough info for validation.
-                        var files = enc_files.Where((f) => f.Value.Size >= 1024 * 5 && f.Value.Size < 1024 * 1024).OrderBy((f) => f.Value.Size);
+                        var files = enc_files.Where((f) => f.Value.Size >= 1024 * 5 && f.Value.Size < 1024 * 1024).OrderBy((f) => f.Value.Size).ToList();
                         if (files.Any())
                         {
                             pck_in_memory_file_name = files.First().Key;
@@ -194,7 +233,7 @@ namespace PCKBruteforcer
                         else
                         {
                             // Then smaller files
-                            files = enc_files.Where((f) => f.Value.Size > 512 && f.Value.Size < 1024 * 5).OrderByDescending((f) => f.Value.Size);
+                            files = enc_files.Where((f) => f.Value.Size > 512 && f.Value.Size < 1024 * 5).OrderByDescending((f) => f.Value.Size).ToList();
                             if (files.Any())
                             {
                                 pck_in_memory_file_name = files.First().Key;
@@ -203,7 +242,7 @@ namespace PCKBruteforcer
                             else
                             {
                                 // Then first larger files but not too big
-                                files = enc_files.Where((f) => f.Value.Size > 512 && f.Value.Size < 1024 * 1024 * 256).OrderBy((f) => f.Value.Size);
+                                files = enc_files.Where((f) => f.Value.Size > 512 && f.Value.Size < 1024 * 1024 * 256).OrderBy((f) => f.Value.Size).ToList();
                                 if (files.Any())
                                 {
                                     pck_in_memory_file_name = files.First().Key;
@@ -211,21 +250,28 @@ namespace PCKBruteforcer
                                 }
                                 else
                                 {
-                                    // Any other file of any size
-                                    pck_in_memory_file_name = files.First().Key;
-                                    pck_in_memory_file = enc_files.OrderBy((f) => f.Value.Size).First().Value;
+                                    // Fall back to the smallest encrypted file of any size, if one exists.
+                                    var fallbackFile = enc_files.OrderBy(f => f.Value.Size).FirstOrDefault();
+                                    if (fallbackFile.Value == null)
+                                    {
+                                        use_custom_output = true;
+                                        SetOutputText("PCK 中沒有可用於驗證金鑰的加密檔案。");
+                                        return;
+                                    }
+                                    pck_in_memory_file_name = fallbackFile.Key;
+                                    pck_in_memory_file = fallbackFile.Value;
                                 }
                             }
                         }
 
                         if (pck_in_memory_file.Size > 1024 * 1024 * 100)
                         {
-                            SetOutputText($"The size of the file that will be used to test the encryption key is greater than 100MB:\r\n{pck_in_memory_file.Size / (1024 * 1024):F2}MB\r\nThis will slow down the process a lot, but it's the smallest file.");
+                            SetOutputText($"用來測試加密金鑰的檔案大於 100 MB：\r\n{pck_in_memory_file.Size / (1024 * 1024):F2} MB\r\n這會大幅降低搜尋速度，但此檔案仍是目前最小的加密檔案。");
                         }
                     }
                     else if (!pck_reader.IsEncryptedIndex)
                     {
-                        SetOutputText("PCK does not contain any encrypted files. Unable to decrypt.");
+                        SetOutputText("PCK 不包含任何加密檔案，無法解密。");
                         return;
                     }
                 }
@@ -240,19 +286,26 @@ namespace PCKBruteforcer
 
                         if (pck_version.Pack < (int)PCKUtils.PACK_VERSION.Godot_4_5)
                         {
-                            encMemChunk = new byte[pck_FileBase - pck_StartPosition];
-                            fileReader.Read(encMemChunk, 0, encMemChunk.Length);
+                            long chunkLength = pck_FileBase - pck_StartPosition;
+                            if (chunkLength < 0 || chunkLength > int.MaxValue)
+                                throw new InvalidDataException("加密的 PCK 索引標頭過大，無法載入記憶體搜尋。");
+                            encMemChunk = new byte[(int)chunkLength];
+                            fileReader.BaseStream.ReadExactly(encMemChunk);
                         }
                         else
                         {
                             // this requires part of the header and the full index section
-                            int header_size = (int)(pck_FileBase - pck_StartPosition);
-                            int index_size = (int)(pck_EndPosition - pck_IndexBase);
+                            long headerLength = pck_FileBase - pck_StartPosition;
+                            long indexLength = pck_EndPosition - pck_IndexBase;
+                            if (headerLength < 0 || indexLength < 0 || headerLength > int.MaxValue || indexLength > int.MaxValue || headerLength + indexLength > int.MaxValue)
+                                throw new InvalidDataException("加密的 PCK 索引過大，無法載入記憶體搜尋。");
+                            int header_size = (int)headerLength;
+                            int index_size = (int)indexLength;
 
-                            encMemChunk = new byte[header_size + index_size];
-                            fileReader.Read(encMemChunk, 0, header_size);
+                            encMemChunk = new byte[checked(header_size + index_size)];
+                            fileReader.BaseStream.ReadExactly(encMemChunk, 0, header_size);
                             fileReader.BaseStream.Position = pck_IndexBase;
-                            fileReader.Read(encMemChunk, header_size, index_size);
+                            fileReader.BaseStream.ReadExactly(encMemChunk, header_size, index_size);
 
                             using MemoryStream mem_stream = new(encMemChunk);
                             using BinaryWriter w = new(mem_stream);
@@ -277,21 +330,25 @@ namespace PCKBruteforcer
                         // Restore position to header start
                         fileReader.BaseStream.Position = pck_in_memory_file.Offset;
 
+                        if (encReader.TotalFileSize < 0 || encReader.TotalFileSize > int.MaxValue)
+                            throw new InvalidDataException("加密樣本檔案過大，無法載入記憶體。");
                         encMemChunk = new byte[(int)encReader.TotalFileSize];
-                        fileReader.Read(encMemChunk, 0, encMemChunk.Length);
+                        fileReader.BaseStream.Position = pck_in_memory_file.Offset;
+                        fileReader.BaseStream.ReadExactly(encMemChunk);
                     }
                 }
                 else
                 {
                     use_custom_output = true;
-                    SetOutputText("There is nothing to decrypt.");
+                    SetOutputText("沒有可解密的資料。");
                     return;
                 }
 
                 List<Thread> threads = [];
-                ResultData[] thread_results = new ResultData[threadsCount];
-                ThreadProgressData[] thread_progress = new ThreadProgressData[threadsCount];
+                ResultData[] thread_results = Array.Empty<ResultData>();
+                ThreadProgressData[] thread_progress = Array.Empty<ThreadProgressData>();
                 object task_progress_mutex = new();
+                bool workerFailed = false;
 
                 using (var exeReader = new BinaryReader(File.Open(exe, FileMode.Open, FileAccess.Read, FileShare.Read)))
                 {
@@ -307,25 +364,46 @@ namespace PCKBruteforcer
                         if (startAdr > pck_StartPosition)
                         {
                             use_custom_output = true;
-                            SetOutputText("The start address is greater than the start of the embedded PCK. Canceling.");
+                            SetOutputText("起始位址大於嵌入式 PCK 的起始位置，已取消。");
                             return;
                         }
                         else
                         {
-                            SetOutputText($"The end address is greater than the beginning of the embedded PCK.\r\nLimiting the address to the beginning of the PCK: {pck_StartPosition}");
+                            SetOutputText($"結束位址超過嵌入式 PCK 的起始位置。\r\n搜尋範圍已限制在 PCK 起始位址：{pck_StartPosition}");
                             endPos = pck_StartPosition;
                         }
                     }
 
-                    var step = (endPos - startAdr) / threadsCount;
+                    long searchLength = endPos - startAdr;
+                    if (searchLength <= 0)
+                    {
+                        use_custom_output = true;
+                        SetOutputText("選取的搜尋範圍是空的。");
+                        return;
+                    }
+                    if (threadsCount > searchLength)
+                        threadsCount = checked((int)Math.Min(searchLength, int.MaxValue));
 
-                    long start = startAdr;
-                    long end = start + step;
+                    // The worker count can be reduced to the search range. Allocate
+                    // per-thread state only after the final count is known.
+                    thread_results = new ResultData[threadsCount];
+                    thread_progress = new ThreadProgressData[threadsCount];
+                    long baseChunkSize = searchLength / threadsCount;
+                    long extraBytes = searchLength % threadsCount;
+                    long nextStart = startAdr;
                     for (int i = 0; i < threadsCount; i++)
                     {
-                        Log($"Thread {i} Start: {start} End: {end}");
+                        // Distribute the remainder one byte at a time across the first
+                        // workers. This creates contiguous, non-overlapping ranges whose
+                        // union is exactly [startAdr, endPos), including the 2-thread case.
+                        long chunkSize = baseChunkSize + (i < extraBytes ? 1 : 0);
+                        long start = nextStart;
+                        long end = checked(start + chunkSize);
+                        nextStart = end;
 
-                        thread_progress[i] = new ThreadProgressData(0, "Init", ProgressDefaultColor);
+                        Log($"執行緒 {i}：起始位址 {start}，結束位址 {end}");
+
+                        thread_progress[i] = new ThreadProgressData(0, "準備中", ProgressDefaultColor);
 
                         var args = new StartData(
                             exe,
@@ -344,10 +422,8 @@ namespace PCKBruteforcer
                             lock (task_progress_mutex)
                             {
                                 var data = thread_progress[args.threadIdx];
-
                                 data.text = address.ToString();
                                 data.progress = percent;
-
                                 thread_progress[args.threadIdx] = data;
                             }
                         };
@@ -363,67 +439,72 @@ namespace PCKBruteforcer
                                 lock (task_progress_mutex)
                                 {
                                     thread_results[args.threadIdx] = new ResultData();
-                                    thread_progress[args.threadIdx] = new ThreadProgressData(ProgressMaximum, "Error", ProgressErrorColor);
+                                    thread_progress[args.threadIdx] = new ThreadProgressData(ProgressMaximum, "錯誤", ProgressErrorColor);
+                                    workerFailed = true;
                                 }
 
+                                // A failed worker means the search coverage is incomplete.
+                                // Stop all other workers rather than reporting a false "not found".
+                                try { args.ct.Cancel(); } catch (ObjectDisposedException) { }
                                 Log(ex);
                             }
                         });
 
                         threads.Add(th);
                         th.Start();
-
-                        start += step;
-
-                        if (i + 1 == threadsCount - 1)
-                            end = endPos;
-                        else
-                            end = start + step;
                     }
+
+                    if (nextStart != endPos)
+                        throw new InvalidOperationException("金鑰搜尋位址區段未完整涵蓋指定範圍。");
                 }
 
-                var prev_delta_buf = new CircularBuffer(48);
-                double prev_percent = 0;
-                DateTime prev_time = DateTime.UtcNow;
-
-                var pb_update_token = new CancellationTokenSource();
+                using var pb_update_token = new CancellationTokenSource();
                 var ui_update_time = DateTime.UtcNow;
                 var pb_update = Task.Run(() =>
                 {
-                    bool finish_update = false;
                     TimeSpan remaining_time = TimeSpan.Zero;
-                    ThreadProgressData[] safe_thread_progress = new ThreadProgressData[threadsCount];
+                    double previousPercent = 0;
+                    DateTime previousTime = DateTime.UtcNow;
+                    var deltaBuffer = new CircularBuffer(48);
 
-                    while (!pb_update_token.Token.IsCancellationRequested || !finish_update)
+                    while (true)
                     {
-                        if (pb_update_token.Token.IsCancellationRequested)
-                            finish_update = true;
-
-                        if ((DateTime.UtcNow - ui_update_time).TotalSeconds > ReportUpdateInterval || finish_update)
+                        if (!pb_update_token.IsCancellationRequested &&
+                            (DateTime.UtcNow - ui_update_time).TotalSeconds < ReportUpdateInterval)
                         {
-                            var perc = (thread_progress.Sum((p) => p.progress) / (double)thread_progress.Length) / ProgressMaximum * 100;
-                            var elapsed = DateTime.UtcNow - start_time;
-
-                            // Do not update on cancel, so as not to display the wrong time.
-                            if (!finish_update)
-                            {
-                                double remaining_sec = Math.Min((DateTime.UtcNow - prev_time).TotalSeconds * ((100 - perc) / Math.Max(prev_delta_buf.Avg(), 0.00000001)), max_time);
-                                remaining_time = TimeSpan.FromSeconds(remaining_sec);
-                            }
-
-                            prev_delta_buf.Push(perc - prev_percent);
-                            prev_percent = perc;
-                            prev_time = DateTime.UtcNow;
-
-                            safe_thread_progress = [.. thread_progress];
-
-                            ReportProgress(new ReportData(elapsed, remaining_time, perc, safe_thread_progress));
-
-                            ui_update_time = DateTime.UtcNow;
+                            pb_update_token.Token.WaitHandle.WaitOne(50);
+                            continue;
                         }
+
+                        ThreadProgressData[] snapshot;
+                        lock (task_progress_mutex)
+                            snapshot = (ThreadProgressData[])thread_progress.Clone();
+
+                        double percent = snapshot.Length == 0 ? 0 :
+                            (snapshot.Sum(p => p.progress) / (double)snapshot.Length) / ProgressMaximum * 100;
+                        var elapsed = DateTime.UtcNow - start_time;
+
+                        if (!pb_update_token.IsCancellationRequested)
+                        {
+                            double elapsedSincePrevious = Math.Max((DateTime.UtcNow - previousTime).TotalSeconds, 0.000001);
+                            double rate = Math.Max(deltaBuffer.Avg(), 0.00000001);
+                            double remainingSeconds = Math.Min(elapsedSincePrevious * ((100 - percent) / rate), max_time);
+                            remaining_time = TimeSpan.FromSeconds(Math.Max(0, remainingSeconds));
+                        }
+
+                        deltaBuffer.Push(percent - previousPercent);
+                        previousPercent = percent;
+                        previousTime = DateTime.UtcNow;
+                        ReportProgress(new ReportData(elapsed, remaining_time, percent, snapshot));
+                        ui_update_time = DateTime.UtcNow;
+
+                        if (pb_update_token.IsCancellationRequested)
+                            break;
                     }
                 });
 
+                try
+                {
                 var threads_res = new ResultData();
                 for (int i = 0; i < threads.Count; i++)
                 {
@@ -435,7 +516,7 @@ namespace PCKBruteforcer
                     {
                         threads_res = res;
 
-                        Log($"Thread {i} found {res.key} at {res.address}");
+                        Log($"執行緒 {i} 在位址 {res.address} 找到金鑰 {res.key}");
                         lock (task_progress_mutex)
                         {
                             thread_progress[i] = new ThreadProgressData(ProgressMaximum, thread_progress[i].text, ProgressFoundColor);
@@ -443,7 +524,7 @@ namespace PCKBruteforcer
                     }
                     else
                     {
-                        Log($"Thread {i} nothing found");
+                        Log($"執行緒 {i} 未找到金鑰");
                     }
                 }
 
@@ -451,27 +532,32 @@ namespace PCKBruteforcer
                 {
                     use_custom_output = true;
                     FoundAlert(threads_res);
-                    SetOutputText($"{threads_res.key}\r\nAt address: {threads_res.address}");
+                    SetOutputText($"{threads_res.key}\r\n位址：{threads_res.address}");
                 }
-                else
+                else if (workerFailed)
                 {
-                    if (ct.IsCancellationRequested)
-                    {
-                        use_custom_output = true;
-                        var str = "Cancelled";
-                        SetOutputText(str);
-                        Log(str);
-                    }
+                    use_custom_output = true;
+                    SetOutputText("搜尋執行緒發生錯誤，未能完整檢查搜尋範圍；請查看記錄。");
+                }
+                else if (ct.IsCancellationRequested)
+                {
+                    use_custom_output = true;
+                    var str = "已取消";
+                    SetOutputText(str);
+                    Log(str);
                 }
 
-                pb_update_token.Cancel();
-                pb_update.Wait();
-                pb_update.Dispose();
+                }
+                finally
+                {
+                    pb_update_token.Cancel();
+                    pb_update.Wait();
+                }
 
             }
             catch (Exception ex)
             {
-                ex_text = $"Exception:\n{ex.Message}";
+                ex_text = $"發生例外：\n{ex.Message}";
             }
             finally
             {
@@ -479,9 +565,9 @@ namespace PCKBruteforcer
                 if (!use_custom_output)
                 {
                     if (string.IsNullOrWhiteSpace(ex_text))
-                        SetOutputText("No matching key found");
+                        SetOutputText("找不到符合的金鑰");
                     else
-                        SetOutputText($"{ex_text}\nNo matching key found");
+                        SetOutputText($"{ex_text}\n找不到符合的金鑰");
                 }
 
                 Finished();
@@ -490,7 +576,8 @@ namespace PCKBruteforcer
 
         ResultData BruteforcePartial(StartData args)
         {
-            Thread.CurrentThread.Name = $"Bruteforce thread {args.threadIdx}";
+            if (Thread.CurrentThread.Name == null)
+                Thread.CurrentThread.Name = $"Bruteforce thread {args.threadIdx}";
             // Wait some time for the GUI update 
             Thread.Sleep(250);
 
@@ -501,7 +588,7 @@ namespace PCKBruteforcer
             {
                 using var exeReader = new BinaryReader(File.Open(args.exe, FileMode.Open, FileAccess.Read, FileShare.Read));
 
-                Log($"Thread {args.threadIdx} Started on {args.startPos}");
+                Log($"執行緒 {args.threadIdx} 已從位址 {args.startPos} 開始搜尋");
                 var exeStream = exeReader.BaseStream;
                 exeStream.Position = args.startPos;
 
@@ -558,7 +645,10 @@ namespace PCKBruteforcer
                         throw new NullReferenceException(nameof(args.testFile));
                     }
 
-                    using BinaryWriter memFile = new(new MemoryStream((int)PCKUtils.AlignAddress(args.testFile.Size, mbedTLS.CHUNK_SIZE)));
+                    long sampleBufferSize = PCKUtils.AlignAddress(args.testFile.Size, mbedTLS.CHUNK_SIZE);
+                    if (sampleBufferSize < 0 || sampleBufferSize > int.MaxValue)
+                        throw new InvalidDataException("加密樣本檔案過大，無法載入記憶體驗證。");
+                    using BinaryWriter memFile = new(new MemoryStream((int)sampleBufferSize));
                     using BinaryReader br = new(
                         args.memStr != null ? args.memStr : File.Open(args.pck, FileMode.Open, FileAccess.Read, FileShare.Read),
                         Encoding.UTF8, true);

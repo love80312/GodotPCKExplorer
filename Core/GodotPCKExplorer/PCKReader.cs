@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -34,6 +34,9 @@ namespace GodotPCKExplorer
     public sealed class PCKReader : IDisposable
     {
         BinaryReader? binReader = null;
+        // Readers created by OpenFile(path) are owned here. Readers supplied by callers
+        // through OpenFile(BinaryReader) remain owned by the caller.
+        bool ownsReader = false;
         public Dictionary<string, PCKReaderFile> Files = new Dictionary<string, PCKReaderFile>();
         public string PackPath = "";
 
@@ -95,8 +98,10 @@ namespace GodotPCKExplorer
         /// </summary>
         public void Close()
         {
-            binReader?.Close();
+            if (ownsReader)
+                binReader?.Dispose();
             binReader = null;
+            ownsReader = false;
 
             Files.Clear();
             PackPath = "";
@@ -106,6 +111,8 @@ namespace GodotPCKExplorer
             PCK_Flags = -1;
             PCK_FileBaseAddressOffset = 0;
             PCK_FileBase = 0;
+            PCK_IndexBase = 0;
+            PCK_IndexBaseAddressOffset = 0;
             PCK_StartPosition = 0;
             PCK_EndPosition = 0;
             PCK_Embedded = false;
@@ -117,7 +124,7 @@ namespace GodotPCKExplorer
 
         byte[]? TryGetEncryptionKey(string operation, Func<PCKReaderEncryptionKeyResult>? getEncryptionKeyFunc = null, bool disableExceptions = false)
         {
-            PCKActions.progress?.LogProgress(operation, "The package contains encrypted data. You need to specify the encryption key!");
+            PCKActions.progress?.LogProgress(operation, "封裝包含加密資料，請指定加密金鑰！");
             byte[]? key = null;
 
             if (getEncryptionKeyFunc != null)
@@ -136,7 +143,7 @@ namespace GodotPCKExplorer
                 }
                 else
                 {
-                    var errStr = "The encryption key retrieval was canceled.";
+                    var errStr = "已取消取得加密金鑰。";
                     if (disableExceptions)
                     {
                         PCKActions.progress?.LogProgress(operation, errStr);
@@ -149,7 +156,7 @@ namespace GodotPCKExplorer
 
             if (key == null)
             {
-                var errStr = "The Encryption Key is null.";
+                var errStr = "加密金鑰為空值。";
                 PCKActions.progress?.LogProgress(operation, errStr);
                 return null;
                 /*
@@ -165,7 +172,7 @@ namespace GodotPCKExplorer
 
             if (key.Length != 256 / 8)
             {
-                var errStr = "The Encryption Key has the wrong format";
+                var errStr = "加密金鑰格式不正確。";
                 if (disableExceptions)
                 {
                     PCKActions.progress?.LogProgress(operation, errStr);
@@ -176,7 +183,7 @@ namespace GodotPCKExplorer
             }
 
             ReceivedEncryptionKey = key;
-            PCKActions.progress?.LogProgress(operation, $"Got encryption key: {PCKUtils.ByteArrayToHexString(key)}");
+            PCKActions.progress?.LogProgress(operation, "已取得加密金鑰（32 位元組）。");
             return key;
         }
 
@@ -209,15 +216,19 @@ namespace GodotPCKExplorer
 
             var res = OpenFile(reader, show_NotPCKError, readOnlyHeaderGodot4, logFileNamesProgress, disableExceptions, getEncryptionKey, cancellationToken);
             if (!res)
+            {
                 reader?.Dispose();
+                return false;
+            }
 
-            return res;
+            ownsReader = true;
+            return true;
         }
 
         /// <summary>
         /// Open a PCK file
         /// </summary>
-        /// <param name="fileReader">Any Binary Stream that contains a PCK file. The reading will occur from the current position of the stream.</param>
+        /// <param name="fileReader">Any Binary Stream that contains a PCK file. The reading will occur from the current position of the stream. The caller retains ownership and is responsible for disposing it.</param>
         /// <param name="show_NotPCKError">Show or hide errors that the selected file is not a PCK</param>
         /// <param name="readOnlyHeaderGodot4">In the PCK file for Godot 4, it is possible to read only index (list of contents).</param>
         /// <param name="logFileNamesProgress">Output a list of all the contents of the PCK file.</param>
@@ -227,15 +238,15 @@ namespace GodotPCKExplorer
         /// <returns></returns>
         public bool OpenFile(BinaryReader fileReader, bool show_NotPCKError = true, bool readOnlyHeaderGodot4 = false, bool logFileNamesProgress = true, bool disableExceptions = false, Func<PCKReaderEncryptionKeyResult>? getEncryptionKey = null, CancellationToken? cancellationToken = null)
         {
-            var op = "Open PCK";
+            var op = "開啟 PCK";
 
             Close();
 
-            string file_path = "Data stream";
+            string file_path = "資料串流";
 
             if (fileReader == null)
             {
-                PCKActions.progress?.ShowMessage("The File stream was null", "Error", MessageType.Error);
+                PCKActions.progress?.ShowMessage("檔案串流為 null。", "錯誤", MessageType.Error);
                 return false;
             }
 
@@ -246,44 +257,53 @@ namespace GodotPCKExplorer
 
             try
             {
-                PCKActions.progress?.LogProgress(op, $"Opening: {file_path}");
+                PCKActions.progress?.LogProgress(op, $"正在開啟：{file_path}");
                 PCKActions.progress?.LogProgress(op, PCKUtils.UnknownProgressStatus);
+
+                if (!fileReader.BaseStream.CanSeek || !fileReader.BaseStream.CanRead)
+                    throw new ArgumentException("PCK 串流必須支援讀取及定位。");
+                if (fileReader.BaseStream.Length < sizeof(int))
+                    throw new InvalidDataException("輸入串流太短，無法包含完整的 PCK 標頭。");
 
                 int magic = fileReader.ReadInt32();
 
                 if (magic != PCKUtils.PCK_MAGIC)
                 {
-                    //maybe at the end.... self contained exe
+                    // Check the standard Godot embedded-PCK footer before seeking to the package.
+                    long streamLength = fileReader.BaseStream.Length;
+                    if (streamLength < 12)
+                        throw new InvalidDataException("輸入串流太短，無法包含嵌入式 PCK 尾端資訊。");
+
                     fileReader.BaseStream.Seek(-4, SeekOrigin.End);
                     magic = fileReader.ReadInt32();
                     if (magic != PCKUtils.PCK_MAGIC)
                     {
-                        fileReader.Close();
                         if (show_NotPCKError)
-                            PCKActions.progress?.ShowMessage("Not a Godot PCK file!", "Error", MessageType.Error);
+                            PCKActions.progress?.ShowMessage("不是有效的 Godot PCK 檔案！", "錯誤", MessageType.Error);
                         return false;
                     }
+
                     fileReader.BaseStream.Seek(-12, SeekOrigin.Current);
+                    long embeddedSize = fileReader.ReadInt64();
+                    if (embeddedSize <= 0 || embeddedSize > streamLength - 12)
+                        throw new InvalidDataException("嵌入式 PCK 尾端資訊包含無效的封裝大小。");
 
-                    long ds = fileReader.ReadInt64();
-                    fileReader.BaseStream.Seek(-ds - 8, SeekOrigin.Current);
+                    long embeddedStart = checked(streamLength - 12 - embeddedSize);
+                    if (embeddedStart < 0 || embeddedStart > streamLength - 12 - 4)
+                        throw new InvalidDataException("嵌入式 PCK 的起始位址超出輸入檔案範圍。");
 
+                    fileReader.BaseStream.Seek(embeddedStart, SeekOrigin.Begin);
                     magic = fileReader.ReadInt32();
                     if (magic != PCKUtils.PCK_MAGIC)
                     {
-                        fileReader.Close();
                         if (show_NotPCKError)
-                            PCKActions.progress?.ShowMessage("Not a Godot PCK file!", "Error", MessageType.Error);
-
+                            PCKActions.progress?.ShowMessage("不是有效的 Godot PCK 檔案！", "錯誤", MessageType.Error);
                         return false;
                     }
-                    else
-                    {
-                        // If embedded PCK
-                        PCK_Embedded = true;
-                        PCK_StartPosition = fileReader.BaseStream.Position - 4;
-                        PCK_EndPosition = fileReader.BaseStream.Length - 12;
-                    }
+
+                    PCK_Embedded = true;
+                    PCK_StartPosition = embeddedStart;
+                    PCK_EndPosition = streamLength - 12;
                 }
                 else
                 {
@@ -299,6 +319,8 @@ namespace GodotPCKExplorer
                     int ver_revision = fileReader.ReadInt32();
 
                     PCK_Version = new PCKVersion(ver_pack, ver_major, ver_minor, ver_revision);
+                    if (!PCKUtils.IsVersionInAllowedLimits(PCK_Version))
+                        throw new InvalidDataException($"不支援或不正確的 PCK 版本：{PCK_Version}。");
                 }
 
                 PCK_Flags = 0;
@@ -310,6 +332,9 @@ namespace GodotPCKExplorer
                 if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4)
                 {
                     PCK_Flags = fileReader.ReadInt32();
+                    const int knownPackFlags = (int)PCKUtils.PCK_FLAG.DIR_ENCRYPTED | (int)PCKUtils.PCK_FLAG.REL_FILEBASE;
+                    if ((PCK_Flags & ~knownPackFlags) != 0)
+                        throw new InvalidDataException($"PCK 標頭包含不支援的旗標：{PCK_Flags}。");
                     PCK_FileBaseAddressOffset = fileReader.BaseStream.Position;
                     PCK_FileBase = fileReader.ReadInt64();
 
@@ -318,19 +343,25 @@ namespace GodotPCKExplorer
                     // e8a02152c46ba3ddb8a2520ae6b4fa61059581de
                     if (IsRelativeFileBase || PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4_5)
                     {
-                        PCK_FileBase += PCK_StartPosition;
+                        PCK_FileBase = checked(PCK_FileBase + PCK_StartPosition);
                     }
 
                     if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4_5)
                     {
                         PCK_IndexBaseAddressOffset = fileReader.BaseStream.Position;
-                        PCK_IndexBase = fileReader.ReadInt64() + PCK_StartPosition;
+                        PCK_IndexBase = checked(fileReader.ReadInt64() + PCK_StartPosition);
                     }
                 }
 
-                PCKActions.progress?.LogProgress(op, $"Version: {PCK_Version.Pack}.{PCK_Version.Major}.{PCK_Version.Minor}.{PCK_Version.Revision}, Flags: {PCK_Flags}");
+                if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4 &&
+                    (PCK_FileBase < PCK_StartPosition || PCK_FileBase > PCK_EndPosition))
+                    throw new InvalidDataException("PCK 資料基底位址超出封裝範圍。");
 
-                fileReader.ReadBytes(16 * sizeof(int));
+                PCKActions.progress?.LogProgress(op, $"版本：{PCK_Version.Pack}.{PCK_Version.Major}.{PCK_Version.Minor}.{PCK_Version.Revision}，旗標：{PCK_Flags}");
+
+                byte[] reservedHeader = fileReader.ReadBytes(16 * sizeof(int));
+                if (reservedHeader.Length != 16 * sizeof(int))
+                    throw new EndOfStreamException("PCK 標頭資料不完整。");
 
                 if (PCK_Version.Pack < (int)PCKUtils.PACK_VERSION.Godot_4_5)
                 {
@@ -338,20 +369,29 @@ namespace GodotPCKExplorer
                     PCK_IndexBase = fileReader.BaseStream.Position;
                 }
 
-                // Starting with PackV3 (Godot 4.5) Index (Directory) has been moved to the bottom of the PCK
+                // Starting with PackV3 (Godot 4.5) Index (Directory) has been moved to the bottom of the PCK.
+                if (PCK_IndexBase < PCK_StartPosition || PCK_IndexBase > PCK_EndPosition - sizeof(int))
+                    throw new InvalidDataException("PCK 索引位址超出封裝範圍。");
                 fileReader.BaseStream.Seek(PCK_IndexBase, SeekOrigin.Begin);
 
                 PCK_FileCount = fileReader.ReadInt32();
-                PCKActions.progress?.LogProgress(op, $"File count: {PCK_FileCount}");
+                if (PCK_FileCount < 0)
+                    throw new InvalidDataException("PCK 檔案數量不可為負數。");
+                PCKActions.progress?.LogProgress(op, $"檔案數量：{PCK_FileCount}");
 
                 if (readOnlyHeaderGodot4 && PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4)
                 {
                     PCKActions.progress?.LogProgress(op, 100);
-                    PCKActions.progress?.LogProgress(op, "Completed without reading the file index!");
+                    PCKActions.progress?.LogProgress(op, "未讀取檔案索引，作業已完成！");
                     PackPath = file_path;
                     binReader = fileReader;
                     return true;
                 }
+
+                // Every index entry needs at least a path length, path terminator area, offset, size, MD5 and optional flags.
+                long remainingIndexBytes = PCK_EndPosition - fileReader.BaseStream.Position;
+                if (remainingIndexBytes < 0 || PCK_FileCount > remainingIndexBytes / (4 + 8 + 8 + 16 + (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4 ? 4 : 0)))
+                    throw new InvalidDataException("宣告的 PCK 檔案數量超出剩餘索引資料可容納的範圍。");
 
                 byte[]? encryption_key = null;
                 if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4)
@@ -363,7 +403,7 @@ namespace GodotPCKExplorer
 
                         if (encryption_key == null)
                         {
-                            PCKActions.progress?.LogProgress(op, "No Encryption Key received. No further work with PCK is possible.");
+                            PCKActions.progress?.LogProgress(op, "未取得加密金鑰，無法繼續處理此 PCK。");
                             return false;
                         }
                     }
@@ -377,6 +417,11 @@ namespace GodotPCKExplorer
                     var mem = new MemoryStream();
                     using (var reader = new PCKEncryptedFileReader(fileReader, encryption_key ?? throw new NullReferenceException(nameof(encryption_key))))
                     {
+                        if (reader.TotalFileSize > PCK_EndPosition - reader.StartPosition)
+                            throw new InvalidDataException("加密的 PCK 索引超出封裝範圍。");
+                        if (reader.DataSize > int.MaxValue)
+                            throw new InvalidDataException("解密後的 PCK 索引過大，無法載入記憶體。");
+
                         foreach (var chunk in reader.ReadDencryptedBlocks())
                         {
                             mem.Write(chunk.Span);
@@ -385,7 +430,7 @@ namespace GodotPCKExplorer
                             {
                                 if (disableExceptions)
                                 {
-                                    PCKActions.progress?.LogProgress(op, "Operation Canceled.");
+                                    PCKActions.progress?.LogProgress(op, "作業已取消。");
                                     return false;
                                 }
                                 else
@@ -407,12 +452,12 @@ namespace GodotPCKExplorer
                         {
                             if (disableExceptions)
                             {
-                                PCKActions.progress?.LogProgress(op, "Operation Canceled. The decrypted index data has an incorrect MD5 hash sum.");
+                                PCKActions.progress?.LogProgress(op, "作業已取消：解密後的索引資料 MD5 雜湊值不正確。");
                                 return false;
                             }
                             else
                             {
-                                throw new CryptographicException("The decrypted index data has an incorrect MD5 hash sum.");
+                                throw new CryptographicException("解密後的索引資料 MD5 雜湊值不正確。");
                             }
                         }
                     }
@@ -424,11 +469,42 @@ namespace GodotPCKExplorer
                 for (int i = 0; i < PCK_FileCount; i++)
                 {
                     int path_size = tmp_reader.ReadInt32();
-                    string path = Encoding.UTF8.GetString(tmp_reader.ReadBytes(path_size)).Replace("\0", "");
+                    const int fixedEntryBytes = 8 + 8 + 16 + 4;
+                    int requiredTrailingBytes = PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4 ? fixedEntryBytes : fixedEntryBytes - 4;
+                    long remaining = tmp_reader.BaseStream.Length - tmp_reader.BaseStream.Position;
+                    if (path_size <= 0 || path_size > 1024 * 1024 || path_size > remaining - requiredTrailingBytes)
+                        throw new InvalidDataException($"PCK 索引第 {i} 筆項目的路徑長度無效。");
+                    byte[] pathBytes = tmp_reader.ReadBytes(path_size);
+                    if (pathBytes.Length != path_size)
+                        throw new EndOfStreamException("讀取檔案路徑時，PCK 索引資料已提前結束。");
+                    string path;
+                    try
+                    {
+                        path = new UTF8Encoding(false, true).GetString(pathBytes);
+                        // Godot 4 aligns stored path byte lengths to four bytes. Its trailing
+                        // zero padding is not part of the path; earlier PCK versions must not
+                        // silently accept NUL bytes as padding.
+                        if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4)
+                            path = path.TrimEnd('\0');
+                    }
+                    catch (DecoderFallbackException ex)
+                    {
+                        throw new InvalidDataException($"PCK 索引第 {i} 筆項目的路徑不是有效的 UTF-8。", ex);
+                    }
+                    if (path.IndexOf('\0') >= 0)
+                        throw new InvalidDataException($"PCK 索引第 {i} 筆項目的路徑包含 Null 字元。");
+                    if (string.IsNullOrWhiteSpace(path))
+                        throw new InvalidDataException($"PCK 索引第 {i} 筆項目的路徑為空。");
+                    PCKUtils.ValidatePCKVirtualPath(path);
                     long pos_of_ofs = tmp_reader.BaseStream.Position;
-                    long ofs = tmp_reader.ReadInt64() + PCK_FileBase;
+                    long storedOffset = tmp_reader.ReadInt64();
+                    long ofs = checked(storedOffset + PCK_FileBase);
                     long size = tmp_reader.ReadInt64();
                     byte[] md5 = tmp_reader.ReadBytes(16);
+                    if (md5.Length != 16)
+                        throw new EndOfStreamException("讀取 MD5 值時，PCK 索引資料已提前結束。");
+                    if (size < 0)
+                        throw new InvalidDataException($"PCK 項目「{path}」的大小為負數。");
 
                     int flags = 0;
                     if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4)
@@ -436,19 +512,39 @@ namespace GodotPCKExplorer
                         flags = tmp_reader.ReadInt32();
                     }
 
+                    if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4 && (flags & ~((int)PCKUtils.PCK_FILE.FLAG_ENCRYPTED | (int)PCKUtils.PCK_FILE.FLAG_REMOVAL)) != 0)
+                        throw new InvalidDataException($"PCK 項目「{path}」包含不支援的檔案旗標。");
+
+                    if (size > 0)
+                    {
+                        if (ofs < PCK_StartPosition || ofs > PCK_EndPosition || size > PCK_EndPosition - ofs)
+                            throw new InvalidDataException($"PCK 項目「{path}」的資料位址超出封裝範圍。");
+                    }
+                    else if (ofs < 0 || ofs > PCK_EndPosition)
+                    {
+                        throw new InvalidDataException($"空白 PCK 項目「{path}」的偏移位址無效。");
+                    }
+
                     if (logFileNamesProgress)
                     {
-                        PCKActions.progress?.LogProgress(op, $"{path}\nSize: {size} Flags: {flags}");
+                        PCKActions.progress?.LogProgress(op, $"{path}\n大小：{size}，旗標：{flags}");
                         PCKActions.progress?.LogProgress(op, (int)(((double)i / PCK_FileCount) * 100));
                     }
 
-                    tmp_files.Add(new PCKReaderFile(fileReader, path, ofs, pos_of_ofs, size, md5, flags, PCK_Version));
+                    var pckFile = new PCKReaderFile(fileReader, path, ofs, pos_of_ofs, size, md5, flags, PCK_Version);
+                    if (size > 0)
+                    {
+                        long actualSize = pckFile.ActualSize;
+                        if (actualSize < size || actualSize > PCK_EndPosition - ofs)
+                            throw new InvalidDataException($"PCK 項目「{path}」的編碼資料長度無效。");
+                    }
+                    tmp_files.Add(pckFile);
 
                     if (cancellationToken?.IsCancellationRequested ?? false)
                     {
                         if (disableExceptions)
                         {
-                            PCKActions.progress?.LogProgress(op, "Operation Canceled");
+                            PCKActions.progress?.LogProgress(op, "作業已取消");
                             return false;
                         }
                         else
@@ -456,40 +552,40 @@ namespace GodotPCKExplorer
                     }
                 }
 
-                // In some rare cases, the PCK may contain duplicate files
-                // So it is necessary to mark them as duplicates,
-                // because those lower on the list will overwrite those higher up.
+                // PCK indexes can contain duplicate paths. Keep every resulting key unique,
+                // including collisions with files already named "duplicate_N" in the package.
                 {
-                    Dictionary<string, int> duplicates = new Dictionary<string, int>();
+                    var reservedPaths = new HashSet<string>(tmp_files.Select(f => f.FilePath), StringComparer.OrdinalIgnoreCase);
+                    var duplicateCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                     for (int i = tmp_files.Count - 1; i >= 0; i--)
                     {
-                        string tmp_path = tmp_files[i].FilePath;
-                        if (!duplicates.ContainsKey(tmp_path))
+                        string originalPath = tmp_files[i].FilePath;
+                        if (!duplicateCounts.TryGetValue(originalPath, out int count))
                         {
-                            duplicates.Add(tmp_path, 0);
-                        }
-                        else
-                        {
-                            duplicates[tmp_path]++;
-                        }
-
-                        if (duplicates[tmp_path] == 0)
-                        {
+                            duplicateCounts.Add(originalPath, 1);
                             continue;
                         }
 
-                        string new_path = Path.ChangeExtension(tmp_path, $"duplicate_{duplicates[tmp_path]}" + Path.GetExtension(tmp_path));
-                        tmp_files[i].FilePath = new_path;
-
-                        if (logFileNamesProgress)
+                        string extension = Path.GetExtension(originalPath);
+                        string stem = originalPath.Substring(0, originalPath.Length - extension.Length);
+                        string candidate;
+                        do
                         {
-                            PCKActions.progress?.LogProgress(op, $"Duplicate file found. It will be renamed '{tmp_path}' -> '{new_path}'");
+                            candidate = $"{stem}.duplicate_{count++}{extension}";
                         }
+                        while (reservedPaths.Contains(candidate));
+
+                        duplicateCounts[originalPath] = count;
+                        reservedPaths.Add(candidate);
+                        tmp_files[i].FilePath = candidate;
+                        if (logFileNamesProgress)
+                            PCKActions.progress?.LogProgress(op, $"發現重複檔案，將重新命名：「{originalPath}」→「{candidate}」");
                     }
 
                     foreach (PCKReaderFile file in tmp_files)
                     {
-                        Files.Add(file.FilePath, file);
+                        if (!Files.TryAdd(file.FilePath, file))
+                            throw new InvalidDataException($"無法為重複的 PCK 路徑指派唯一檔名：{file.FilePath}");
                     }
                 }
 
@@ -499,7 +595,7 @@ namespace GodotPCKExplorer
                     tmp_reader.Dispose();
                 }
 
-                PCKActions.progress?.LogProgress(op, "Completed!");
+                PCKActions.progress?.LogProgress(op, "已完成！");
                 PCKActions.progress?.LogProgress(op, 100);
                 PackPath = file_path;
                 binReader = fileReader;
@@ -509,11 +605,13 @@ namespace GodotPCKExplorer
             }
             catch (Exception ex)
             {
-                fileReader.Close();
+                // Do not dispose caller-owned streams here. OpenFile(path) owns and
+                // disposes its own reader when this method returns false.
                 binReader = null;
+                ownsReader = false;
                 Close();
 
-                PCKActions.progress?.ShowMessage($"Can't read PCK file: {file_path}\n" + ex.Message, "Error", MessageType.Error);
+                PCKActions.progress?.ShowMessage($"無法讀取 PCK 檔案：「{file_path}」\n" + ex.Message, "錯誤", MessageType.Error);
                 PCKActions.progress?.Log(ex);
                 return false;
             }
@@ -548,24 +646,29 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public bool ExtractFiles(IEnumerable<string> names, out List<string> extractedFiles, out List<string> failedFiles, string folder, bool overwriteExisting = true, bool checkMD5 = true, Func<PCKReaderEncryptionKeyResult>? getEncryptionKey = null, PCKExtractNoEncryptionKeyMode noKeyMode = PCKExtractNoEncryptionKeyMode.Cancel, CancellationToken? cancellationToken = null)
         {
+            if (names == null)
+                throw new ArgumentNullException(nameof(names));
+            var nameList = names.ToList();
+            names = nameList;
+
             var start_time = DateTime.UtcNow;
 
-            var op = "Extract files";
+            var op = "解壓檔案";
             extractedFiles = new List<string>();
             failedFiles = new List<string>();
 
-            int files_count = names.Count();
+            int files_count = nameList.Count;
 
-            if (!names.Any())
+            if (files_count == 0)
             {
-                PCKActions.progress?.ShowMessage("The list of files to export is empty", "Error", MessageType.Error);
+                PCKActions.progress?.ShowMessage("要解壓的檔案清單是空的。", "錯誤", MessageType.Error);
                 return false;
             }
 
             try
             {
-                PCKActions.progress?.LogProgress(op, "Started");
-                PCKActions.progress?.LogProgress(op, $"Output folder: {folder}");
+                PCKActions.progress?.LogProgress(op, "已開始");
+                PCKActions.progress?.LogProgress(op, $"輸出資料夾：{folder}");
 
                 string basePath = folder;
                 byte[]? encryption_key = null;
@@ -591,22 +694,22 @@ namespace GodotPCKExplorer
                                     case PCKExtractNoEncryptionKeyMode.Cancel:
                                         // Add all of the following files as failed
                                         failedFiles.AddRange(names.Skip(count));
-                                        PCKActions.progress?.ShowMessage("No Encryption Key received.\nNo further work with PCK is possible.", "Error", MessageType.Error, PCKMessageBoxButtons.OK);
+                                        PCKActions.progress?.ShowMessage("未取得加密金鑰。\n無法繼續處理此 PCK。", "錯誤", MessageType.Error, PCKMessageBoxButtons.OK);
                                         return false;
                                     case PCKExtractNoEncryptionKeyMode.Skip:
-                                        PCKActions.progress?.LogProgress(op, "No Encryption Key received. All encrypted files will be skipped.");
+                                        PCKActions.progress?.LogProgress(op, "未取得加密金鑰，將略過所有加密檔案。");
                                         break;
                                     case PCKExtractNoEncryptionKeyMode.AsIs:
-                                        PCKActions.progress?.LogProgress(op, "No Encryption Key received. All encrypted files will be extracted without decryption.");
+                                        PCKActions.progress?.LogProgress(op, "未取得加密金鑰，將直接擷取所有加密檔案，不進行解密。");
                                         break;
                                     default:
-                                        throw new NotImplementedException("Invalid 'no key' mode!");
+                                        throw new NotImplementedException("不支援的無金鑰處理模式。");
                                 }
                             }
                         }
                         else
                         {
-                            PCKActions.progress?.LogProgress(op, $"A cached Encryption Key is used: {PCKUtils.ByteArrayToHexString(ReceivedEncryptionKey)}.");
+                            PCKActions.progress?.LogProgress(op, "正在使用已暫存的加密金鑰（32 位元組）。");
                             encryption_key = ReceivedEncryptionKey;
                         }
                     }
@@ -622,7 +725,7 @@ namespace GodotPCKExplorer
                     {
                         if (!Files.ContainsKey(path))
                         {
-                            var res = PCKActions.progress?.ShowMessage($"File not found in PCK: {path}", "Error", MessageType.Error, PCKMessageBoxButtons.OKCancel);
+                            var res = PCKActions.progress?.ShowMessage($"PCK 中找不到檔案：{path}", "錯誤", MessageType.Error, PCKMessageBoxButtons.OKCancel);
                             if (res == PCKDialogResult.Cancel)
                                 return false;
 
@@ -638,40 +741,18 @@ namespace GodotPCKExplorer
                         }
                         file.OnProgress += upd;
 
-                        if (file.ExtractFile(basePath, out string extractedPath, out bool skippedExisted, overwriteExisting, encryption_key, noKeyMode, cancellationToken))
+                        if (file.ExtractFile(basePath, out string extractedPath, out bool skippedExisted, overwriteExisting, encryption_key, noKeyMode, cancellationToken, checkMD5))
                         {
-                            if (checkMD5 && !skippedExisted)
-                            {
-                                if (file.CheckMD5(extractedPath))
-                                {
-                                    extractedFiles.Add(extractedPath);
-                                }
-                                else
-                                {
-                                    try
-                                    {
-                                        File.Delete(extractedPath);
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        PCKActions.progress?.LogProgress(op, $"Failed to delete a file with an incorrect MD5: {ex.Message}");
-                                    }
-
-                                    failedFiles.AddRange(names.Skip(count));
-                                    ReceivedEncryptionKey = null;
-                                    file.OnProgress -= upd;
-                                    return false;
-                                }
-                            }
-                            else
-                            {
-                                extractedFiles.Add(extractedPath);
-                            }
+                            extractedFiles.Add(extractedPath);
                         }
                         else
                         {
                             if (file.lastExtractionIsFailedWithException)
                             {
+                                // A failed decrypt/MD5 check can mean that the cached key is wrong.
+                                // Do not keep reusing it for a subsequent extraction attempt.
+                                if (file.IsEncrypted)
+                                    ReceivedEncryptionKey = null;
                                 failedFiles.AddRange(names.Skip(count));
                                 file.OnProgress -= upd;
                                 return false;
@@ -700,7 +781,7 @@ namespace GodotPCKExplorer
                 }
 
                 PCKActions.progress?.LogProgress(op, 100);
-                PCKActions.progress?.LogProgress(op, $"Completed!  Time spent: {(DateTime.UtcNow - start_time).TotalSeconds:F2}s.");
+                PCKActions.progress?.LogProgress(op, $"已完成！耗時： {(DateTime.UtcNow - start_time).TotalSeconds:F2}s.");
                 return true;
             }
             catch (Exception ex)
@@ -723,97 +804,95 @@ namespace GodotPCKExplorer
         {
             if (!PCK_Embedded)
             {
-                PCKActions.progress?.ShowMessage("The PCK file is not embedded.", "Error", MessageType.Error);
+                PCKActions.progress?.ShowMessage("此檔案不含嵌入式 PCK。", "錯誤", MessageType.Error);
                 return false;
             }
             if (binReader == null)
             {
-                PCKActions.progress?.ShowMessage("The PCK file is not open or has been closed.", "Error", MessageType.Error);
+                PCKActions.progress?.ShowMessage("PCK 檔案尚未開啟或已關閉。", "錯誤", MessageType.Error);
                 return false;
             }
 
-            var op = "Rip PCK file from EXE";
-
+            var op = "從 EXE 擷取 PCK";
+            string finalPath = Path.GetFullPath(outPath);
+            if (binReader.BaseStream is FileStream sourceFile &&
+                string.Equals(Path.GetFullPath(sourceFile.Name), finalPath,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                PCKActions.progress?.ShowMessage("擷取出的 PCK 不可覆寫來源執行檔。", "錯誤", MessageType.Error);
+                return false;
+            }
+            string? workingPath = null;
+            BinaryWriter? file = null;
             try
             {
-                PCKActions.progress?.LogProgress(op, "Started");
-
-                string dir = Path.GetDirectoryName(outPath);
-                BinaryWriter file;
-
-                try
-                {
-                    PCKUtils.CreateDirectoryAndCheckAccess(dir);
-
-                    if (File.Exists(outPath))
-                        File.Delete(outPath);
-
-                    file = new BinaryWriter(File.OpenWrite(outPath));
-                }
-                catch (Exception ex)
-                {
-                    PCKActions.progress?.ShowMessage(ex, MessageType.Error);
-                    return false;
-                }
+                PCKActions.progress?.LogProgress(op, "已開始");
+                string dir = Path.GetDirectoryName(finalPath) ?? throw new ArgumentException("輸出檔案路徑沒有上層資料夾。", nameof(outPath));
+                Directory.CreateDirectory(dir);
+                workingPath = Path.Combine(dir, ".godotpck-" + Guid.NewGuid().ToString("N") + ".tmp");
+                file = new BinaryWriter(File.Open(workingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None));
 
                 long size = PCK_EndPosition - PCK_StartPosition;
+                if (size < 0)
+                    throw new InvalidDataException("嵌入式 PCK 的資料範圍無效。");
 
-                try
+                long written = 0;
+                foreach (var block in PCKUtils.ReadStreamAsMemoryBlocks(binReader.BaseStream, PCK_StartPosition, PCK_EndPosition))
                 {
-                    long written = 0;
-                    foreach (var block in PCKUtils.ReadStreamAsMemoryBlocks(binReader.BaseStream, PCK_StartPosition, PCK_EndPosition))
-                    {
-                        file.Write(block.Span);
-                        written += block.Length;
+                    file.Write(block.Span);
+                    written += block.Length;
+                    if (size > 0)
                         PCKActions.progress?.LogProgress(op, (int)((double)written / size * 100));
 
-                        if (cancellationToken?.IsCancellationRequested ?? false)
-                            return false;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    PCKActions.progress?.ShowMessage(ex, MessageType.Error);
-                    file.Close();
-                    try
-                    {
-                        File.Delete(outPath);
-                    }
-                    catch { }
-                    return false;
+                    if (cancellationToken?.IsCancellationRequested ?? false)
+                        return false;
                 }
 
-                // Fix addresses
+                // Fix the offsets to reflect the standalone PCK starting at address zero.
                 if (PCK_Version.Pack <= (int)PCKUtils.PACK_VERSION.Godot_3)
                 {
-                    foreach (var p in Files.Values)
+                    foreach (var entry in Files.Values)
                     {
-                        file.BaseStream.Seek(p.PositionOfOffsetValue - PCK_StartPosition, SeekOrigin.Begin);
-                        file.Write(p.Offset - PCK_StartPosition);
+                        file.BaseStream.Seek(entry.PositionOfOffsetValue - PCK_StartPosition, SeekOrigin.Begin);
+                        file.Write(entry.Offset - PCK_StartPosition);
                     }
                 }
-                else
+                else if (!IsRelativeFileBase)
                 {
-                    if (!IsRelativeFileBase) // nothing to change if the filebase is relative
-                    {
-                        file.BaseStream.Seek(PCK_FileBaseAddressOffset - PCK_StartPosition, SeekOrigin.Begin);
-                        file.Write(PCK_FileBase - PCK_StartPosition);
-                    }
+                    file.BaseStream.Seek(PCK_FileBaseAddressOffset - PCK_StartPosition, SeekOrigin.Begin);
+                    file.Write(PCK_FileBase - PCK_StartPosition);
                 }
 
-                file.Close();
+                if (cancellationToken?.IsCancellationRequested ?? false)
+                    return false;
+
+                file.Flush();
+                file.Dispose();
+                file = null;
+                if (File.Exists(finalPath))
+                    File.Replace(workingPath, finalPath, null, true);
+                else
+                    File.Move(workingPath, finalPath);
+                workingPath = null;
 
                 PCKActions.progress?.LogProgress(op, 100);
-                PCKActions.progress?.LogProgress(op, "Completed!");
+                PCKActions.progress?.LogProgress(op, "已完成！");
                 return true;
             }
             catch (Exception ex)
             {
+                PCKActions.progress?.ShowMessage(ex, MessageType.Error);
                 PCKActions.progress?.Log(ex);
                 return false;
             }
             finally
             {
+                file?.Dispose();
+                if (workingPath != null)
+                {
+                    try { File.Delete(workingPath); }
+                    catch (Exception cleanupException) { PCKActions.progress?.Log(cleanupException); }
+                }
             }
         }
 
@@ -827,120 +906,102 @@ namespace GodotPCKExplorer
         {
             if (binReader == null)
             {
-                PCKActions.progress?.ShowMessage("The PCK file is not open or has been closed.", "Error", MessageType.Error);
+                PCKActions.progress?.ShowMessage("PCK 檔案尚未開啟或已關閉。", "錯誤", MessageType.Error);
                 return false;
             }
 
-            var op = "Merge PCK into EXE";
-
+            var op = "將 PCK 合併至 EXE";
+            string finalPath = Path.GetFullPath(exePath);
+            string? workingPath = null;
             BinaryWriter? file = null;
             try
             {
-                PCKActions.progress?.LogProgress(op, "Started");
+                PCKActions.progress?.LogProgress(op, "已開始");
 
                 using (var p = new PCKReader())
                 {
-                    if (p.OpenFile(exePath, false, logFileNamesProgress: false))
+                    if (p.OpenFile(finalPath, false, logFileNamesProgress: false))
                     {
-                        PCKActions.progress?.ShowMessage("File already contains '.pck' inside.", "Error", MessageType.Error);
+                        PCKActions.progress?.ShowMessage("此檔案已包含嵌入式 PCK。", "錯誤", MessageType.Error);
                         return false;
                     }
                 }
 
-                try
-                {
-                    file = new BinaryWriter(File.OpenWrite(exePath));
-                    file.BaseStream.Seek(0, SeekOrigin.End);
-                }
-                catch (Exception ex)
-                {
-                    PCKActions.progress?.ShowMessage(ex, MessageType.Error);
-                    return false;
-                }
+                string dir = Path.GetDirectoryName(finalPath) ?? throw new ArgumentException("執行檔路徑沒有上層資料夾。", nameof(exePath));
+                workingPath = Path.Combine(dir, ".godotpck-" + Guid.NewGuid().ToString("N") + ".tmp");
+                File.Copy(finalPath, workingPath, false);
+                file = new BinaryWriter(File.Open(workingPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None));
+                file.BaseStream.Seek(0, SeekOrigin.End);
 
                 var embed_start = file.BaseStream.Position;
-
-                // Ensure embedded PCK starts at a 64-bit multiple
-                try
-                {
-                    PCKUtils.AddPadding(file, (file.BaseStream.Position % 8 > 0) ? 8 - file.BaseStream.Position % 8 : 0);
-                }
-                catch (Exception ex)
-                {
-                    PCKActions.progress?.ShowMessage(ex, MessageType.Error);
-                    return false;
-                }
+                PCKUtils.AddPadding(file, PCKUtils.GetPaddingToAlignment(file.BaseStream.Position, 8));
 
                 long pck_start = file.BaseStream.Position;
                 long size = PCK_EndPosition - PCK_StartPosition;
-
+                if (size < 0)
+                    throw new InvalidDataException("來源 PCK 的資料範圍無效。");
                 long offset_delta = pck_start - PCK_StartPosition;
 
-                try
+                long written = 0;
+                foreach (var block in PCKUtils.ReadStreamAsMemoryBlocks(binReader.BaseStream, PCK_StartPosition, PCK_EndPosition))
                 {
-                    long written = 0;
-                    foreach (var block in PCKUtils.ReadStreamAsMemoryBlocks(binReader.BaseStream, PCK_StartPosition, PCK_EndPosition))
-                    {
-                        file.Write(block.Span);
-                        written += block.Length;
+                    file.Write(block.Span);
+                    written += block.Length;
+                    if (size > 0)
                         PCKActions.progress?.LogProgress(op, (int)((double)written / size * 100));
 
-                        if (cancellationToken?.IsCancellationRequested ?? false)
-                            return false;
-                    }
-
-                    // Ensure embedded data ends at a 64-bit multiple
-                    long embed_end = file.BaseStream.Position - embed_start + 12;
-                    PCKUtils.AddPadding(file, (embed_end % 8 > 0) ? 8 - embed_end % 8 : 0);
-
-                    long pck_size = file.BaseStream.Position - pck_start;
-                    file.Write((long)pck_size);
-                    file.Write((int)PCKUtils.PCK_MAGIC);
-                }
-                catch (Exception ex)
-                {
-                    PCKActions.progress?.ShowMessage(ex, MessageType.Error);
-                    file.Close();
-                    try
-                    {
-                        File.Delete(exePath);
-                    }
-                    catch { }
-                    return false;
+                    if (cancellationToken?.IsCancellationRequested ?? false)
+                        return false;
                 }
 
-                // Fix addresses
+                long embed_end = file.BaseStream.Position - embed_start + 12;
+                PCKUtils.AddPadding(file, PCKUtils.GetPaddingToAlignment(embed_end, 8));
+                long pck_size = file.BaseStream.Position - pck_start;
+                file.Write((long)pck_size);
+                file.Write((int)PCKUtils.PCK_MAGIC);
+
+                // Fix addresses in the copied executable, never in the original file.
                 if (PCK_Version.Pack <= (int)PCKUtils.PACK_VERSION.Godot_3)
                 {
-                    foreach (var p in Files.Values)
+                    foreach (var entry in Files.Values)
                     {
-                        file.BaseStream.Seek(p.PositionOfOffsetValue + offset_delta, SeekOrigin.Begin);
-                        file.Write(p.Offset + offset_delta);
+                        file.BaseStream.Seek(entry.PositionOfOffsetValue + offset_delta, SeekOrigin.Begin);
+                        file.Write(entry.Offset + offset_delta);
                     }
                 }
-                else
+                else if (!IsRelativeFileBase)
                 {
-                    if (!IsRelativeFileBase)
-                    {
-                        file.BaseStream.Seek(embed_start + PCK_FileBaseAddressOffset - PCK_StartPosition, SeekOrigin.Begin);
-                        file.Write(embed_start + PCK_FileBase);
-                    }
+                    file.BaseStream.Seek(embed_start + PCK_FileBaseAddressOffset - PCK_StartPosition, SeekOrigin.Begin);
+                    file.Write(embed_start + PCK_FileBase);
                 }
 
-                file.Close();
+                if (cancellationToken?.IsCancellationRequested ?? false)
+                    return false;
+
+                file.Flush();
+                file.Dispose();
+                file = null;
+                File.Replace(workingPath, finalPath, null, true);
+                workingPath = null;
 
                 PCKActions.progress?.LogProgress(op, 100);
-                PCKActions.progress?.LogProgress(op, "Completed!");
+                PCKActions.progress?.LogProgress(op, "已完成！");
                 return true;
             }
             catch (Exception ex)
             {
                 PCKActions.progress?.Log(ex);
+                PCKActions.progress?.ShowMessage(ex, MessageType.Error);
                 return false;
             }
             finally
             {
                 file?.Dispose();
+                if (workingPath != null)
+                {
+                    try { File.Delete(workingPath); }
+                    catch (Exception cleanupException) { PCKActions.progress?.Log(cleanupException); }
+                }
             }
         }
     }
@@ -970,6 +1031,7 @@ namespace GodotPCKExplorer
         /// </summary>
 
         public bool lastExtractionIsFailedWithException = false;
+        public bool lastExtractionWasRawEncrypted = false;
 
         public long ActualSize
         {
@@ -980,9 +1042,17 @@ namespace GodotPCKExplorer
                     if (IsEncrypted)
                     {   // PCKEncryptedFileReader moves the position of the stream, so it needs to be moved back
                         long pos = StreamReader.BaseStream.Position;
-                        using var er = new PCKEncryptedFileReader(this, new byte[0]);
-                        StreamReader.BaseStream.Seek(pos, SeekOrigin.Begin);
-                        _actualSize = er.TotalFileSize;
+                        try
+                        {
+                            using var er = new PCKEncryptedFileReader(this, Array.Empty<byte>());
+                            if (er.DataSize != Size)
+                                throw new InvalidDataException("加密檔案標頭中的大小與 PCK 索引不一致。");
+                            _actualSize = er.TotalFileSize;
+                        }
+                        finally
+                        {
+                            StreamReader.BaseStream.Seek(pos, SeekOrigin.Begin);
+                        }
                     }
                     else
                     {
@@ -1033,7 +1103,7 @@ namespace GodotPCKExplorer
         {
             get
             {
-                if (Version.Major >= 4 && Version.Minor >= 4)
+                if (Version.Major > 4 || (Version.Major == 4 && Version.Minor >= 4))
                 {
                     return (Flags & (int)PCKUtils.PCK_FILE.FLAG_REMOVAL) != 0;
                 }
@@ -1042,22 +1112,39 @@ namespace GodotPCKExplorer
             }
         }
 
-        public bool ExtractFile(string basePath, out string extractPath, out bool skippedExisted, bool overwriteExisting = true, byte[]? encKey = null, PCKExtractNoEncryptionKeyMode noKeyMode = PCKExtractNoEncryptionKeyMode.Cancel, CancellationToken? cancellationToken = null)
+        public bool ExtractFile(string basePath, out string extractPath, out bool skippedExisted, bool overwriteExisting = true, byte[]? encKey = null, PCKExtractNoEncryptionKeyMode noKeyMode = PCKExtractNoEncryptionKeyMode.Cancel, CancellationToken? cancellationToken = null, bool checkMD5 = true)
         {
             lastExtractionIsFailedWithException = false;
+            lastExtractionWasRawEncrypted = false;
 
-            string file_name = FilePath.Replace(PCKUtils.PathPrefixRes, "").Replace(PCKUtils.PathPrefixUser, PCKUtils.PathExtractPrefixUser);
+            string file_name = FilePath;
+            if (file_name.StartsWith(PCKUtils.PathPrefixRes, StringComparison.Ordinal))
+                file_name = file_name.Substring(PCKUtils.PathPrefixRes.Length);
+            else if (file_name.StartsWith(PCKUtils.PathPrefixUser, StringComparison.Ordinal))
+                file_name = PCKUtils.PathExtractPrefixUser + file_name.Substring(PCKUtils.PathPrefixUser.Length);
+
             if (IsRemoval)
-            {
                 file_name += PCKUtils.PathExtractTagRemoval;
-            }
 
-            string path = extractPath = Path.GetFullPath(Path.Combine(basePath, file_name));
-            string op = "Extracting file";
+            // PCK paths are virtual paths. Reject absolute paths and traversal before touching the destination.
+            string path;
+            try
+            {
+                path = PCKUtils.GetSafeExtractionPath(basePath, file_name);
+            }
+            catch (Exception ex)
+            {
+                lastExtractionIsFailedWithException = true;
+                extractPath = string.Empty;
+                skippedExisted = false;
+                PCKActions.progress?.ShowMessage(ex, MessageType.Error);
+                return false;
+            }
+            extractPath = path;
+            string op = "正在解壓檔案";
 
             skippedExisted = false;
-            string dir = Path.GetDirectoryName(path);
-            BinaryWriter file;
+            string dir = Path.GetDirectoryName(path) ?? throw new InvalidDataException("解壓目標沒有上層資料夾。");
 
             if (File.Exists(path) && !overwriteExisting)
             {
@@ -1070,36 +1157,32 @@ namespace GodotPCKExplorer
                 switch (noKeyMode)
                 {
                     case PCKExtractNoEncryptionKeyMode.Cancel:
-                        PCKActions.progress?.ShowMessage($"Failed to extract the packed file.\nThe file is encrypted, but the decryption key was not specified.", "Error", MessageType.Error);
+                        PCKActions.progress?.ShowMessage("無法解壓封裝檔案。\n檔案已加密，但尚未指定解密金鑰。", "錯誤", MessageType.Error);
                         return false;
                     case PCKExtractNoEncryptionKeyMode.Skip:
-                        PCKActions.progress?.LogProgress(op, $"The file is encrypted, but it will be skipped according to the settings.");
+                        PCKActions.progress?.LogProgress(op, "檔案已加密，依照設定略過此檔案。");
                         return false;
                     case PCKExtractNoEncryptionKeyMode.AsIs:
-                        // Rename file to mark it as encrypted
                         path = extractPath = Path.ChangeExtension(path, Path.GetExtension(path) + ".encrypted");
+                        PCKUtils.ValidateSafeExtractionTarget(basePath, path);
                         if (File.Exists(path) && !overwriteExisting)
                         {
                             skippedExisted = true;
                             return true;
                         }
+                        dir = Path.GetDirectoryName(path) ?? throw new InvalidDataException("解壓目標沒有上層資料夾。");
                         break;
                 }
             }
 
+            string workingPath = Path.Combine(dir, ".godotpck-" + Guid.NewGuid().ToString("N") + ".tmp");
+            BinaryWriter? file = null;
             try
             {
-                file = new BinaryWriter(PCKUtils.CreateDirOpenFileAndCheckAccess(path, FileMode.Create, FileAccess.Write, FileShare.Read));
-            }
-            catch (Exception ex)
-            {
-                lastExtractionIsFailedWithException = true;
-                PCKActions.progress?.ShowMessage(ex, MessageType.Error);
-                return false;
-            }
+                PCKUtils.EnsureSafeExtractionDirectory(basePath, dir);
+                PCKUtils.ValidateSafeExtractionTarget(basePath, path);
+                file = new BinaryWriter(File.Open(workingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None));
 
-            try
-            {
                 if (Size > 0 && !IsRemoval)
                 {
                     StreamReader.BaseStream.Seek(Offset, SeekOrigin.Begin);
@@ -1125,11 +1208,11 @@ namespace GodotPCKExplorer
                         {
                             if (noKeyMode == PCKExtractNoEncryptionKeyMode.AsIs)
                             {
-                                PCKActions.progress?.LogProgress(op, $"The file is encrypted, but it will be extracted without decryption according to the settings.");
-
-                                write_raw_file();
+                                PCKActions.progress?.LogProgress(op, "檔案已加密，依照設定直接擷取，不進行解密。");
+                                if (!write_raw_file())
+                                    return false;
+                                lastExtractionWasRawEncrypted = true;
                                 OnProgress?.Invoke(100);
-                                return false;
                             }
                         }
                         else
@@ -1145,9 +1228,8 @@ namespace GodotPCKExplorer
                                 if (cancellationToken?.IsCancellationRequested ?? false)
                                     return false;
                             }
+                            OnProgress?.Invoke(100);
                         }
-
-                        OnProgress?.Invoke(100);
                     }
                     else
                     {
@@ -1155,36 +1237,47 @@ namespace GodotPCKExplorer
                             return false;
                         OnProgress?.Invoke(100);
                     }
-                    file.Close();
                 }
+
+                file.Flush();
+                file.Dispose();
+                file = null;
+
+                // Validate the temporary file before replacing an existing extraction target.
+                // Raw encrypted exports intentionally skip this plaintext MD5 comparison.
+                if (checkMD5 && Version.Pack >= 2 && !IsRemoval && !lastExtractionWasRawEncrypted)
+                {
+                    byte[] actualMD5 = PCKUtils.GetFileMD5(workingPath);
+                    if (!actualMD5.SequenceEqual(MD5))
+                        throw new CryptographicException($"解壓檔案的 MD5 與 PCK 索引不符：預期 {PCKUtils.ByteArrayToHexString(MD5, " ")}，實際 {PCKUtils.ByteArrayToHexString(actualMD5, " ")}。");
+                }
+
+                File.Move(workingPath, path, overwriteExisting);
+                OnProgress?.Invoke(100);
+                return true;
             }
             catch (Exception ex)
             {
                 lastExtractionIsFailedWithException = true;
-
-                var res = PCKActions.progress?.ShowMessage(ex, MessageType.Error, PCKMessageBoxButtons.OKCancel);
-                file.Close();
-
-                try
-                {
-                    File.Delete(path);
-                }
-                catch { }
-
-                if (res == PCKDialogResult.Cancel)
-                {
-                    return false;
-                }
+                PCKActions.progress?.ShowMessage(ex, MessageType.Error, PCKMessageBoxButtons.OKCancel);
+                return false;
             }
             finally
             {
-                file.Close();
+                file?.Dispose();
+                try
+                {
+                    if (File.Exists(workingPath))
+                        File.Delete(workingPath);
+                }
+                catch (Exception cleanupException)
+                {
+                    PCKActions.progress?.Log(cleanupException);
+                }
             }
-
-            return true;
         }
 
-        public bool CheckMD5(string path)
+                public bool CheckMD5(string path)
         {
             // Do not check the MD5 for the Removal file.
             if (IsRemoval)
@@ -1195,7 +1288,7 @@ namespace GodotPCKExplorer
                 var exp_md5 = PCKUtils.GetFileMD5(path);
                 if (!exp_md5.SequenceEqual(MD5))
                 {
-                    PCKActions.progress?.ShowMessage($"The MD5 of the exported file is not equal to the MD5 specified in the PCK.\n{PCKUtils.ByteArrayToHexString(MD5, " ")} != {PCKUtils.ByteArrayToHexString(exp_md5, " ")}", "Error", MessageType.Error);
+                    PCKActions.progress?.ShowMessage($"匯出檔案的 MD5 與 PCK 中記錄的 MD5 不一致。\n{PCKUtils.ByteArrayToHexString(MD5, " ")} != {PCKUtils.ByteArrayToHexString(exp_md5, " ")}", "錯誤", MessageType.Error);
                     return false;
                 }
             }
@@ -1221,10 +1314,11 @@ namespace GodotPCKExplorer
         static byte[]? temp_encryption_buffer;
 
         public BinaryReader? Stream;
-        public byte[] Key = new byte[16];
+        public byte[] Key = Array.Empty<byte>();
 
         readonly long start_position = -1;
         readonly long data_start_position = -1;
+        public long StartPosition => start_position;
         public byte[] MD5 = new byte[16];
         public long HeaderSize = -1;
         public long DataSize = -1;
@@ -1240,33 +1334,38 @@ namespace GodotPCKExplorer
 
         public PCKEncryptedFileReader(BinaryReader binReader, byte[] key, long startOffset = -1)
         {
+            if (binReader == null)
+                throw new ArgumentNullException(nameof(binReader));
+            if (!binReader.BaseStream.CanSeek || !binReader.BaseStream.CanRead)
+                throw new ArgumentException("加密的 PCK 串流必須支援讀取及定位。", nameof(binReader));
             if (startOffset >= 0)
                 binReader.BaseStream.Seek(startOffset, SeekOrigin.Begin);
-
-            if (startOffset >= binReader.BaseStream.Length)
-                return;
+            if (binReader.BaseStream.Position < 0 || binReader.BaseStream.Position > binReader.BaseStream.Length - PCKPacker.ENCRYPTED_HEADER_SIZE)
+                throw new InvalidDataException("加密的 PCK 標頭資料不完整。");
 
             Stream = binReader;
-            Key = key;
+            Key = key ?? Array.Empty<byte>();
             start_position = Stream.BaseStream.Position;
 
-            if (start_position + 16 + 8 + mbedTLS.CHUNK_SIZE >= binReader.BaseStream.Length)
-                return;
-
-            // Update EncryptionHeaderSize if needed
+            // Read the fixed encrypted-file header exactly.
             MD5 = binReader.ReadBytes(16);
+            if (MD5.Length != 16)
+                throw new EndOfStreamException("加密的 PCK 標頭未包含完整的 MD5 值。");
             DataSize = binReader.ReadInt64();
+            if (DataSize < 0)
+                throw new InvalidDataException("加密的 PCK 檔案宣告了負數資料大小。");
             StartIV = binReader.ReadBytes(mbedTLS.CHUNK_SIZE);
+            if (StartIV.Length != mbedTLS.CHUNK_SIZE)
+                throw new EndOfStreamException("加密的 PCK 標頭未包含完整的 IV。");
 
             data_start_position = Stream.BaseStream.Position;
+            HeaderSize = data_start_position - start_position;
+            DataSizeEncoded = checked(PCKUtils.AlignAddress(DataSize, mbedTLS.CHUNK_SIZE));
+            DataSizeDelta = checked((int)(DataSizeEncoded - DataSize));
+            TotalFileSize = checked(HeaderSize + DataSizeEncoded);
 
-            HeaderSize = (int)(data_start_position - start_position);
-            DataSizeEncoded = PCKUtils.AlignAddress(DataSize, mbedTLS.CHUNK_SIZE);
-            DataSizeDelta = (int)(DataSizeEncoded - DataSize);
-            TotalFileSize = HeaderSize + DataSizeEncoded;
-
-            if (data_start_position + DataSizeEncoded > binReader.BaseStream.Length)
-                throw new IndexOutOfRangeException("The end of the encrypted file goes beyond the boundaries of the open PCK file.");
+            if (DataSizeEncoded > binReader.BaseStream.Length - data_start_position)
+                throw new InvalidDataException("加密檔案資料超出可用串流範圍。");
         }
 
         public IEnumerable<ReadOnlyMemory<byte>> ReadDencryptedBlocks()
@@ -1275,9 +1374,11 @@ namespace GodotPCKExplorer
             {
                 yield break;
             }
+            if (Key == null || Key.Length != 32)
+                throw new ArgumentOutOfRangeException(nameof(Key), "AES-256 金鑰必須為 32 位元組。");
 
             if (PCKUtils.BUFFER_MAX_SIZE % mbedTLS.CHUNK_SIZE != 0)
-                throw new ArgumentException($"{nameof(PCKUtils.BUFFER_MAX_SIZE)} must be a multiple of {mbedTLS.CHUNK_SIZE}.");
+                throw new ArgumentException($"{nameof(PCKUtils.BUFFER_MAX_SIZE)} 必須是 {mbedTLS.CHUNK_SIZE} 的倍數。");
 
             temp_encryption_buffer ??= new byte[PCKUtils.BUFFER_MAX_SIZE];
             var output_buffer = new Memory<byte>(temp_encryption_buffer, 0, PCKUtils.BUFFER_MAX_SIZE);
@@ -1286,20 +1387,23 @@ namespace GodotPCKExplorer
 
             using var mtls = new mbedTLS();
             mtls.set_key(Key);
+            long outputRemaining = DataSize;
 
             foreach (var block in PCKUtils.ReadStreamAsMemoryBlocks(Stream.BaseStream, data_start_position, data_start_position + DataSizeEncoded))
             {
-                mtls.decrypt_cfb(iv, block, output_buffer);
-                if (block.Length == PCKUtils.BUFFER_MAX_SIZE)
-                {
-                    yield return new ReadOnlyMemory<byte>(temp_encryption_buffer, 0, PCKUtils.BUFFER_MAX_SIZE);
-                }
-                else
-                {
-                    var dest_size = block.Length - DataSizeDelta;
-                    yield return new ReadOnlyMemory<byte>(temp_encryption_buffer, 0, dest_size);
-                }
+                if (block.Length > output_buffer.Length)
+                    throw new InvalidDataException("加密資料區塊超出解密緩衝區容量。");
+                if (!mtls.decrypt_cfb(iv, block, output_buffer))
+                    throw new CryptographicException("原生 AES 解密失敗。");
+
+                int outputLength = (int)Math.Min(block.Length, outputRemaining);
+                if (outputLength > 0)
+                    yield return new ReadOnlyMemory<byte>(temp_encryption_buffer, 0, outputLength);
+                outputRemaining -= outputLength;
             }
+
+            if (outputRemaining != 0)
+                throw new EndOfStreamException("加密串流在所有宣告的明文資料解碼完成前已結束。");
         }
 
         public void Dispose()

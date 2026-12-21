@@ -4,11 +4,10 @@ using System.Text.Json.Serialization;
 
 namespace GodotPCKExplorer.UI
 {
-    class RecentFiles(string path, bool isEncrypted, string encryptionKey)
+    class RecentFiles(string path, bool isEncrypted)
     {
         public string Path { get; set; } = path;
         public bool IsEncrypted { get; set; } = isEncrypted;
-        public string EncryptionKey { get; set; } = encryptionKey;
     }
 
     class GUIConfig
@@ -35,7 +34,7 @@ namespace GodotPCKExplorer.UI
         #region Encryption
 
         public bool PackEncryptPCK { get; set; } = false;
-        public string PackEncryptionKey { get; set; } = "";
+        public static string PackEncryptionKey { get; set; } = "";
         public bool PackEncryptIndex { get; set; } = false;
         public bool PackEncryptFiles { get; set; } = false;
 
@@ -84,6 +83,10 @@ namespace GodotPCKExplorer.UI
                     Instance = JsonSerializer.Deserialize<GUIConfig>(File.ReadAllText(SaveFile)) ?? new();
 
                 Instance ??= new();
+
+                // Re-save settings after loading so legacy plaintext encryption-key fields are
+                // removed from the on-disk JSON. Encryption keys are no longer persisted.
+                Instance.Save();
             }
             catch (Exception ex)
             {

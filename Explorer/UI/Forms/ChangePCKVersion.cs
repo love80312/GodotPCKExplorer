@@ -19,8 +19,8 @@ namespace GodotPCKExplorer.UI
                     {
                         FilePath = filePath;
                         var ver = pck.PCK_Version;
-                        l_path.Text = $"File Path:\n{Utils.GetShortPath(filePath, 50)}";
-                        l_version.Text = $"Original Version:\n{ver}";
+                        l_path.Text = $"檔案路徑：\n{Utils.GetShortPath(filePath, 50)}";
+                        l_version.Text = $"原始版本：\n{ver}";
 
                         pckVersionSelector1.SetVersion(ver);
                     }
@@ -34,7 +34,7 @@ namespace GodotPCKExplorer.UI
             }
             else
             {
-                Program.ShowMessage($"Specified file does not exists! '{filePath}'", "Error", MessageType.Error);
+                Program.ShowMessage($"指定的檔案不存在！ '{filePath}'", "錯誤", MessageType.Error);
                 return;
             }
         }

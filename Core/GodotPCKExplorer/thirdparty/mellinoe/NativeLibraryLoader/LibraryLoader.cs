@@ -40,14 +40,14 @@ namespace NativeLibraryLoader
         {
             if (string.IsNullOrEmpty(name))
             {
-                throw new ArgumentException("Parameter must not be null or empty.", nameof(name));
+                throw new ArgumentException("參數不可為 null 或空字串。", nameof(name));
             }
 
             IntPtr ret = LoadWithResolver(name, pathResolver);
 
             if (ret == IntPtr.Zero)
             {
-                throw new FileNotFoundException("Could not find or load the native library: " + name);
+                throw new FileNotFoundException("找不到或無法載入原生程式庫：" + name);
             }
 
             return ret;
@@ -64,7 +64,7 @@ namespace NativeLibraryLoader
         {
             if (names == null || names.Length == 0)
             {
-                throw new ArgumentException("Parameter must not be null or empty.", nameof(names));
+                throw new ArgumentException("參數不可為 null 或空字串。", nameof(names));
             }
 
             IntPtr ret = IntPtr.Zero;
@@ -79,7 +79,7 @@ namespace NativeLibraryLoader
 
             if (ret == IntPtr.Zero)
             {
-                throw new FileNotFoundException($"Could not find or load the native library from any name: [ {string.Join(", ", names)} ]");
+                throw new FileNotFoundException($"嘗試下列名稱後仍找不到或無法載入原生程式庫：[{string.Join(", ", names)} ]");
             }
 
             return ret;
@@ -119,7 +119,7 @@ namespace NativeLibraryLoader
         {
             if (string.IsNullOrEmpty(functionName))
             {
-                throw new ArgumentException("Parameter must not be null or empty.", nameof(functionName));
+                throw new ArgumentException("參數不可為 null 或空字串。", nameof(functionName));
             }
 
             return CoreLoadFunctionPointer(handle, functionName);
@@ -133,7 +133,7 @@ namespace NativeLibraryLoader
         {
             if (handle == IntPtr.Zero)
             {
-                throw new ArgumentException("Parameter must not be zero.", nameof(handle));
+                throw new ArgumentException("參數不可為零。", nameof(handle));
             }
 
             CoreFreeNativeLibrary(handle);
@@ -176,7 +176,7 @@ namespace NativeLibraryLoader
                 return new UnixLibraryLoader();
             }
 
-            throw new PlatformNotSupportedException("This platform cannot load native libraries.");
+            throw new PlatformNotSupportedException("此平台不支援載入原生程式庫。");
         }
 
         private class Win32LibraryLoader : LibraryLoader
