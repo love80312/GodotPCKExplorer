@@ -1,25 +1,27 @@
-name: 📈 Upload new release
-run-name: 📈 Upload new release (${{inputs.upload_github_draft && 'draft, ' || ''}}${{inputs.upload_itch_public && 'public, ' || ''}}${{inputs.upload_itch_min_price && 'min_price' || ''}})
+﻿name: 發佈 Windows x64 版本
 
 on:
-  workflow_dispatch: 
+  workflow_dispatch:
     inputs:
       upload_github_draft:
-        description: Upload to GitHub draft
+        description: 建立 GitHub 草稿版本
         default: true
         type: boolean
       upload_itch_public:
-        description: Upload to Itch - Public
+        description: 上傳至 itch.io 公開頻道
         default: false
         type: boolean
       upload_itch_min_price:
-        description: Upload to Itch - Min Price
+        description: 上傳 Bruteforcer 至最低價格頻道
         default: false
         type: boolean
 
-# Stop the same workflow actions
+permissions:
+  contents: write
+  actions: read
+
 concurrency:
-  group: ${{github.workflow}}-${{github.ref}}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -28,157 +30,131 @@ env:
 
 jobs:
   get_version:
-    name: Get the current version
     runs-on: ubuntu-latest
     outputs:
-      version: ${{steps.getversion.outputs.version}}
-      main_artifact_name: ${{steps.getversion.outputs.main_artifact_name}}
-      bf_version: ${{steps.getversion.outputs.bf_version}}
+      version: ${{ steps.getversion.outputs.version }}
+      artifact_name: ${{ steps.getversion.outputs.artifact_name }}
+      bf_version: ${{ steps.getversion.outputs.bf_version }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           sparse-checkout: |
             version.txt
             Bruteforcer/bruteforcer_version.txt
       - id: getversion
+        shell: bash
         run: |
-          echo "Version: $(cat version.txt)"
-          echo "version=$(cat version.txt)" >> $GITHUB_OUTPUT
-          echo "Artifact name: ${{env.MAIN_ARTIFACT_PREFIX}}_$(cat version.txt)"
-          echo "main_artifact_name=${{env.MAIN_ARTIFACT_PREFIX}}_$(cat version.txt)" >> $GITHUB_OUTPUT
-          
-          echo "Bruteforcer version: $(cat Bruteforcer/bruteforcer_version.txt)"
-          echo "bf_version=$(cat Bruteforcer/bruteforcer_version.txt)" >> $GITHUB_OUTPUT
+          version="$(tr -d '\r\n' < version.txt)"
+          bf_version="$(tr -d '\r\n' < Bruteforcer/bruteforcer_version.txt)"
+          if [ -z "$version" ] || [ -z "$bf_version" ]; then
+            echo '版本檔案不可為空。' >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "bf_version=$bf_version" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${{env.MAIN_ARTIFACT_PREFIX}}_${version}_win-x64" >> "$GITHUB_OUTPUT"
 
+  build_win_x64:
+    needs: get_version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: 還原 NuGet 套件
+        run: dotnet restore .\GodotPCKExplorer.sln -p:PlatformTarget=x64
+      - name: 建置完整方案
+        run: dotnet build .\GodotPCKExplorer.sln -c Release --no-restore -p:PlatformTarget=x64
+      - name: 執行回歸測試
+        run: dotnet test .\Tests\Tests.csproj -c Release --no-build -p:PlatformTarget=x64 --logger "console;verbosity=normal"
+      - name: 發佈四個 Windows x64 程式
+        shell: pwsh
+        run: |
+          $publish = @(
+            @{ Project = '.\Explorer\UI\GodotPCKExplorer.UI.csproj'; Output = '.\publish\GodotPCKExplorer' },
+            @{ Project = '.\Explorer\Console\GodotPCKExplorer.Console.csproj'; Output = '.\publish\GodotPCKExplorer.Console' },
+            @{ Project = '.\Bruteforcer\UI\PCKBruteforcer.UI.csproj'; Output = '.\publish\PCKBruteforcer' },
+            @{ Project = '.\Bruteforcer\Console\PCKBruteforcer.Console.csproj'; Output = '.\publish\PCKBruteforcer.Console' }
+          )
+          foreach ($item in $publish) {
+            dotnet publish $item.Project -c Release -r win-x64 --self-contained true -p:PlatformTarget=x64 -p:PublishSingleFile=false -p:PublishTrimmed=false -p:PublishReadyToRun=false -o $item.Output
+            if ($LASTEXITCODE -ne 0) { throw "發佈失敗：$($item.Project)" }
+            $nativeDll = Join-Path $item.Output 'mbedTLS\win_x64\mbedTLS_AES.dll'
+            if (!(Test-Path $nativeDll)) { throw "找不到原生 AES DLL：$nativeDll" }
+          }
+      - name: 建立 Windows x64 發佈壓縮檔
+        shell: pwsh
+        run: |
+          $artifactName = '${{ needs.get_version.outputs.artifact_name }}'
+          $items = @('.\publish\GodotPCKExplorer', '.\publish\GodotPCKExplorer.Console', '.\publish\PCKBruteforcer', '.\publish\PCKBruteforcer.Console')
+          Compress-Archive -Path $items -DestinationPath ".\$artifactName.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.get_version.outputs.artifact_name }}
+          path: ${{ needs.get_version.outputs.artifact_name }}.zip
+          if-no-files-found: error
+          retention-days: 30
 
   upload_github_draft:
-    name: Upload GitHub draft
-    needs: get_version
+    needs: [get_version, build_win_x64]
     if: inputs.upload_github_draft
     runs-on: ubuntu-latest
-
     steps:
-      - name: Download Binaries
-        uses: dawidd6/action-download-artifact@v6
+      - uses: actions/download-artifact@v4
         with:
-          workflow: dotnet-desktop.yml
-          branch: ${{github.ref_name}}
-          name: (${{env.MAIN_ARTIFACT_PREFIX}}_${{needs.get_version.outputs.version}}).*
-          name_is_regexp: true
-          search_artifacts: true
-          skip_unpack: true
-          path: publish/
-          #event: workflow_dispatch
-
-      - name: Upload Draft Assets
-        uses: softprops/action-gh-release@v2
+          name: ${{ needs.get_version.outputs.artifact_name }}
+          path: publish
+      - uses: softprops/action-gh-release@v2
         with:
           draft: true
-          tag_name: ${{needs.get_version.outputs.version}}
-          files: publish/${{env.MAIN_ARTIFACT_PREFIX}}*
+          tag_name: ${{ needs.get_version.outputs.version }}
+          files: publish/*.zip
           generate_release_notes: true
           append_body: true
           fail_on_unmatched_files: true
 
-
   upload_itch_public:
-    name: Upload to itch - Public
-    needs: get_version
+    needs: [get_version, build_win_x64]
     if: inputs.upload_itch_public
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          fetch-depth: 0
-          sparse-checkout: .github
-
-      - name: Download Binaries
-        uses: dawidd6/action-download-artifact@v6
-        with:
-          workflow: dotnet-desktop.yml
-          branch: ${{github.ref_name}}
-          name: (${{env.MAIN_ARTIFACT_PREFIX}}_${{needs.get_version.outputs.version}}).*
-          name_is_regexp: true
-          search_artifacts: true
-          # unpack for butler
-          skip_unpack: false
-          path: publish/
-          #event: workflow_dispatch
-
-      - name: Download butler
-        uses: ./.github/actions/cached-download
-        with:
-          url: https://broth.itch.zone/butler/linux-amd64/LATEST/archive/default
-          destination: butler.zip
-          cache-key: butler_linux
-
-      - name: Install butler
+          name: ${{ needs.get_version.outputs.artifact_name }}
+          path: publish
+      - name: 解壓發佈檔
+        run: unzip -q publish/*.zip -d unpacked
+      - name: 下載 butler
         run: |
-          unzip butler.zip
+          curl -fsSL https://broth.itch.zone/butler/linux-amd64/LATEST/archive/default -o butler.zip
+          unzip -q butler.zip
           chmod +x butler
           ./butler -V
-
-      - name: Upload all packages to itch.io
+      - name: 上傳 Godot PCK Explorer
         env:
-          BUTLER_API_KEY: ${{secrets.BUTLER_CREDENTIALS}}
-        run: |
-          find publish
-
-          for channel in $(ls publish); do
-            ./butler push \
-              --fix-permissions \
-              --userversion='${{needs.get_version.outputs.version}}' \
-              publish/$channel/ \
-              "${{env.ITCH_TARGET}}:${channel#${{needs.get_version.outputs.main_artifact_name}}_}"
-          done
+          BUTLER_API_KEY: ${{ secrets.BUTLER_CREDENTIALS }}
+        run: ./butler push --fix-permissions --userversion='${{needs.get_version.outputs.version}}' unpacked/GodotPCKExplorer/ "${{env.ITCH_TARGET}}:windows-x64"
 
   upload_itch_min_price:
-    name: Upload to itch - Min price
-    needs: get_version
+    needs: [get_version, build_win_x64]
     if: inputs.upload_itch_min_price
-
-    # For WinForms build
     runs-on: windows-latest
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          fetch-depth: 0
-
-      - name: Download butler
-        uses: ./.github/actions/cached-download
-        with:
-          url: https://broth.itch.zone/butler/windows-amd64/LATEST/archive/default
-          destination: butler.zip
-          cache-key: butler_win
-
-      - name: Install butler
-        shell: bash
+          name: ${{ needs.get_version.outputs.artifact_name }}
+          path: publish
+      - name: 解壓發佈檔
+        shell: pwsh
+        run: Expand-Archive (Get-ChildItem .\publish\*.zip).FullName -DestinationPath .\unpacked -Force
+      - name: 下載 butler
+        shell: pwsh
         run: |
-          unzip butler.zip
-          chmod +x butler
-          ./butler -V
-
-      - name: Build Bruteforcer
-        shell: bash
-        run: |
-          dotnet build Bruteforcer/UI/PCKBruteforcer.UI.csproj -c Release -o publish/Bruteforcer
-          find publish/ -type f \( -name "*.exp" -o -name "*.lib" -o -name "*.pdb" \) -exec rm -f {} +
-
-      - name: Upload packages to itch.io
-        shell: bash
+          Invoke-WebRequest 'https://broth.itch.zone/butler/windows-amd64/LATEST/archive/default' -OutFile butler.zip
+          Expand-Archive butler.zip -DestinationPath .\butler -Force
+      - name: 上傳 Bruteforcer
+        shell: pwsh
         env:
-          BUTLER_API_KEY: ${{secrets.BUTLER_CREDENTIALS}}
-        run: |
-          find publish/Bruteforcer/
-
-          ./butler push \
-            --fix-permissions \
-            --userversion='${{needs.get_version.outputs.bf_version}}' \
-            publish/Bruteforcer/ \
-            "${{env.ITCH_TARGET}}:pck_bruteforcer_dotnet-ui-console-win-linux-mac"
+          BUTLER_API_KEY: ${{ secrets.BUTLER_CREDENTIALS }}
+        run: .\butler\butler.exe push --fix-permissions --userversion='${{needs.get_version.outputs.bf_version}}' .\unpacked\PCKBruteforcer\ "${{env.ITCH_TARGET}}:pck-bruteforcer-windows-x64"
