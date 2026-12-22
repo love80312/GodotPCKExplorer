@@ -1,4 +1,4 @@
-namespace GodotPCKExplorer.UI.UIComponents
+﻿namespace GodotPCKExplorer.UI.UIComponents
 {
     public partial class PCKVersionSelector : UserControl
     {
@@ -27,6 +27,8 @@ namespace GodotPCKExplorer.UI.UIComponents
         /// Controls whether the binary Pack format selector is editable.
         /// Version metadata editing must keep the original Pack format unchanged.
         /// </summary>
+        [System.ComponentModel.DesignerSerializationVisibility(
+            System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public bool PackVersionSelectionEnabled
         {
             get => cb_ver.Enabled;
