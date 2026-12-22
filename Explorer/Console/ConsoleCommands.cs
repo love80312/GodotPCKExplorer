@@ -559,7 +559,7 @@ namespace GodotPCKExplorer.Cmd
 
             try
             {
-                if (args.Length >= 3 && args.Length <= 4)
+                if (args.Length == 3)
                 {
                     pckFile = Path.GetFullPath(args[1].Replace("\"", ""));
                     strVer = args[2];

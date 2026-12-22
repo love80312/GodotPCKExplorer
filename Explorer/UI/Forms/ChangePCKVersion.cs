@@ -23,6 +23,7 @@ namespace GodotPCKExplorer.UI
                         l_version.Text = $"原始版本：\n{ver}";
 
                         pckVersionSelector1.SetVersion(ver);
+                        pckVersionSelector1.PackVersionSelectionEnabled = false;
                     }
                     else
                     {

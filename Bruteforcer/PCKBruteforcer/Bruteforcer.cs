@@ -151,15 +151,9 @@ namespace PCKBruteforcer
 
                 string? pck_in_memory_file_name = null;
                 PCKReaderFile? pck_in_memory_file = null;
-                PCKVersion pck_version;
                 long pck_StartPosition;
-                long pck_EndPosition;
                 bool pck_encIndex;
                 bool pck_embeded;
-                long pck_FileBase;
-                long pck_FileBaseAddress;
-                long pck_IndexBase;
-                long pck_IndexBaseAddress;
 
                 using (PCKReader pck_reader = new())
                 {
@@ -206,19 +200,13 @@ namespace PCKBruteforcer
                         return;
                     }
 
-                    pck_version = pck_reader.PCK_Version;
                     pck_StartPosition = pck_reader.PCK_StartPosition;
-                    pck_EndPosition = pck_reader.PCK_EndPosition;
                     pck_encIndex = pck_reader.IsEncryptedIndex;
                     pck_embeded = pck_reader.PCK_Embedded;
-                    pck_FileBase = pck_reader.PCK_FileBase;
-                    pck_FileBaseAddress = pck_reader.PCK_FileBaseAddressOffset;
-                    pck_IndexBase = pck_reader.PCK_IndexBase;
-                    pck_IndexBaseAddress = pck_reader.PCK_IndexBaseAddressOffset;
 
                     if (pck_reader.Files.Count > 0)
                     {
-                        // Find only encrypted files
+                        // Find only encrypted files.
                         // Empty encrypted files cannot validate a candidate key: their plaintext MD5
                         // is constant regardless of the decrypted bytes. Require a non-empty sample.
                         var enc_files = pck_reader.Files.Where((f) => f.Value.IsEncrypted && f.Value.Size > 0).ToList();
@@ -232,7 +220,7 @@ namespace PCKBruteforcer
                         }
                         else
                         {
-                            // Then smaller files
+                            // Then smaller files.
                             files = enc_files.Where((f) => f.Value.Size > 512 && f.Value.Size < 1024 * 5).OrderByDescending((f) => f.Value.Size).ToList();
                             if (files.Any())
                             {
@@ -241,7 +229,7 @@ namespace PCKBruteforcer
                             }
                             else
                             {
-                                // Then first larger files but not too big
+                                // Then first larger files but not too big.
                                 files = enc_files.Where((f) => f.Value.Size > 512 && f.Value.Size < 1024 * 1024 * 256).OrderBy((f) => f.Value.Size).ToList();
                                 if (files.Any())
                                 {
@@ -279,56 +267,23 @@ namespace PCKBruteforcer
                 byte[]? encMemChunk = null;
                 if (pck_encIndex)
                 {
+                    // The normal PCKReader validates every indexed file's complete encoded data
+                    // range and, for encrypted files, reads each encrypted header. A compact
+                    // header/index-only MemoryStream cannot satisfy those invariants. Keep the
+                    // reader's full validation and test candidates against the original read-only
+                    // file stream instead of copying an incomplete PCK image into memory.
                     if (inMemory)
                     {
-                        using var fileReader = new BinaryReader(File.Open(pck, FileMode.Open, FileAccess.Read, FileShare.Read));
-                        fileReader.BaseStream.Position = pck_StartPosition;
-
-                        if (pck_version.Pack < (int)PCKUtils.PACK_VERSION.Godot_4_5)
-                        {
-                            long chunkLength = pck_FileBase - pck_StartPosition;
-                            if (chunkLength < 0 || chunkLength > int.MaxValue)
-                                throw new InvalidDataException("加密的 PCK 索引標頭過大，無法載入記憶體搜尋。");
-                            encMemChunk = new byte[(int)chunkLength];
-                            fileReader.BaseStream.ReadExactly(encMemChunk);
-                        }
-                        else
-                        {
-                            // this requires part of the header and the full index section
-                            long headerLength = pck_FileBase - pck_StartPosition;
-                            long indexLength = pck_EndPosition - pck_IndexBase;
-                            if (headerLength < 0 || indexLength < 0 || headerLength > int.MaxValue || indexLength > int.MaxValue || headerLength + indexLength > int.MaxValue)
-                                throw new InvalidDataException("加密的 PCK 索引過大，無法載入記憶體搜尋。");
-                            int header_size = (int)headerLength;
-                            int index_size = (int)indexLength;
-
-                            encMemChunk = new byte[checked(header_size + index_size)];
-                            fileReader.BaseStream.ReadExactly(encMemChunk, 0, header_size);
-                            fileReader.BaseStream.Position = pck_IndexBase;
-                            fileReader.BaseStream.ReadExactly(encMemChunk, header_size, index_size);
-
-                            using MemoryStream mem_stream = new(encMemChunk);
-                            using BinaryWriter w = new(mem_stream);
-
-                            // patch offsets
-                            w.BaseStream.Position = pck_FileBaseAddress - pck_StartPosition;
-                            w.Write((long)-1);
-
-                            w.BaseStream.Position = pck_IndexBaseAddress - pck_StartPosition;
-                            w.Write((long)header_size);
-                        }
+                        Log("此 PCK 的索引已加密；為保留完整資料範圍驗證，金鑰候選測試將使用唯讀檔案串流，不複製整個 PCK 至記憶體。");
                     }
                 }
-
                 else if (pck_in_memory_file != null)
                 {
                     if (inMemory)
                     {
                         using var fileReader = new BinaryReader(File.Open(pck, FileMode.Open, FileAccess.Read, FileShare.Read));
-                        // Read encrypted header
+                        // Read the encrypted sample header.
                         using var encReader = new PCKEncryptedFileReader(fileReader, [], pck_in_memory_file.Offset);
-                        // Restore position to header start
-                        fileReader.BaseStream.Position = pck_in_memory_file.Offset;
 
                         if (encReader.TotalFileSize < 0 || encReader.TotalFileSize > int.MaxValue)
                             throw new InvalidDataException("加密樣本檔案過大，無法載入記憶體。");
@@ -505,55 +460,53 @@ namespace PCKBruteforcer
 
                 try
                 {
-                var threads_res = new ResultData();
-                for (int i = 0; i < threads.Count; i++)
-                {
-                    threads[i].Join();
-
-                    ResultData res = thread_results[i];
-
-                    if (res.found)
+                    var threads_res = new ResultData();
+                    for (int i = 0; i < threads.Count; i++)
                     {
-                        threads_res = res;
+                        threads[i].Join();
 
-                        Log($"執行緒 {i} 在位址 {res.address} 找到金鑰 {res.key}");
-                        lock (task_progress_mutex)
+                        ResultData res = thread_results[i];
+
+                        if (res.found)
                         {
-                            thread_progress[i] = new ThreadProgressData(ProgressMaximum, thread_progress[i].text, ProgressFoundColor);
+                            threads_res = res;
+
+                            Log($"執行緒 {i} 在位址 {res.address} 找到金鑰 {res.key}");
+                            lock (task_progress_mutex)
+                            {
+                                thread_progress[i] = new ThreadProgressData(ProgressMaximum, thread_progress[i].text, ProgressFoundColor);
+                            }
+                        }
+                        else
+                        {
+                            Log($"執行緒 {i} 未找到金鑰");
                         }
                     }
-                    else
+
+                    if (threads_res.found)
                     {
-                        Log($"執行緒 {i} 未找到金鑰");
+                        use_custom_output = true;
+                        FoundAlert(threads_res);
+                        SetOutputText($"{threads_res.key}\r\n位址：{threads_res.address}");
                     }
-                }
-
-                if (threads_res.found)
-                {
-                    use_custom_output = true;
-                    FoundAlert(threads_res);
-                    SetOutputText($"{threads_res.key}\r\n位址：{threads_res.address}");
-                }
-                else if (workerFailed)
-                {
-                    use_custom_output = true;
-                    SetOutputText("搜尋執行緒發生錯誤，未能完整檢查搜尋範圍；請查看記錄。");
-                }
-                else if (ct.IsCancellationRequested)
-                {
-                    use_custom_output = true;
-                    var str = "已取消";
-                    SetOutputText(str);
-                    Log(str);
-                }
-
+                    else if (workerFailed)
+                    {
+                        use_custom_output = true;
+                        SetOutputText("搜尋執行緒發生錯誤，未能完整檢查搜尋範圍；請查看記錄。");
+                    }
+                    else if (ct.IsCancellationRequested)
+                    {
+                        use_custom_output = true;
+                        var str = "已取消";
+                        SetOutputText(str);
+                        Log(str);
+                    }
                 }
                 finally
                 {
                     pb_update_token.Cancel();
                     pb_update.Wait();
                 }
-
             }
             catch (Exception ex)
             {
@@ -578,7 +531,7 @@ namespace PCKBruteforcer
         {
             if (Thread.CurrentThread.Name == null)
                 Thread.CurrentThread.Name = $"Bruteforce thread {args.threadIdx}";
-            // Wait some time for the GUI update 
+            // Wait some time for the GUI update.
             Thread.Sleep(250);
 
             long hex_position = 0;
@@ -634,7 +587,7 @@ namespace PCKBruteforcer
                             return new ResultData(true, PCKUtils.ByteArrayToHexString(bytes), hex_position);
                         }
 
-                        // Move to next byte
+                        // Move to next byte.
                         exeStream.Seek(-32 + 1, SeekOrigin.Current);
                     }
                 }
@@ -690,7 +643,7 @@ namespace PCKBruteforcer
                             return new ResultData(true, PCKUtils.ByteArrayToHexString(bytes), hex_position);
                         }
 
-                        // Move to next byte
+                        // Move to next byte.
                         exeStream.Seek(-32 + 1, SeekOrigin.Current);
                     }
                 }

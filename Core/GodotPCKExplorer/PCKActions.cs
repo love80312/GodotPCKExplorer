@@ -202,65 +202,139 @@ namespace GodotPCKExplorer
         }
 
         /// <summary>
-        /// Change the PCK file version if it is not encrypted.
+        /// Change only the Godot-version metadata of an unencrypted PCK.
+        /// The binary Pack format cannot be converted by editing the header fields.
         /// </summary>
         /// <param name="filePath">Path to the PCK file.</param>
-        /// <param name="strVersion">A new version of the file. Format: [pack version].[godot major].[godot minor].[godot patch] e.g. <c>2.4.1.1</c></param>
+        /// <param name="strVersion">A new version of the file. Format: [pack version].[godot major].[godot minor].[godot patch].</param>
         /// <returns><c>true</c> if successful</returns>
         public static bool ChangeVersion(string filePath, string strVersion)
         {
-            progress?.Log($"變更 PCK 版本開始");
+            progress?.Log("變更 PCK 版本開始");
             progress?.Log($"輸入檔案：{filePath}");
 
-            if (File.Exists(filePath))
+            if (!File.Exists(filePath))
             {
-                var newVersion = new PCKVersion(strVersion);
+                progress?.ShowMessage($"指定的檔案不存在：「{filePath}」", "錯誤", MessageType.Error);
+                return false;
+            }
+
+            PCKVersion newVersion;
+            try
+            {
+                newVersion = new PCKVersion(strVersion);
                 if (!PCKUtils.IsPCKVersionStructurallySupported(newVersion))
-                {
-                    progress?.ShowMessage($"不支援或不正確的 PCK 版本：「{newVersion}」。", "錯誤", MessageType.Error);
-                    return false;
-                }
+                    throw new InvalidDataException($"不支援或不正確的 PCK 版本：「{newVersion}」。");
+            }
+            catch (Exception ex)
+            {
+                progress?.ShowMessage(ex, MessageType.Error);
+                return false;
+            }
 
-                long pckStartPosition = 0;
-                using (var pck = new PCKReader())
-                {
-                    if (pck.OpenFile(filePath, logFileNamesProgress: false))
-                        pckStartPosition = pck.PCK_StartPosition;
-                    else
-                        return false;
-                }
+            string fullPath;
+            string? temporaryPath = null;
+            long pckStartPosition;
+            long originalLength;
+            PCKVersion originalVersion;
+            int originalFileCount;
+            bool originalEmbedded;
 
-                try
-                {
-                    using var bw = new BinaryWriter(File.Open(filePath, FileMode.Open));
-                    using var br = new BinaryReader(bw.BaseStream);
+            try
+            {
+                fullPath = Path.GetFullPath(filePath);
+                originalLength = new FileInfo(fullPath).Length;
 
-                    bw.BaseStream.Seek(pckStartPosition, SeekOrigin.Begin);
-                    if (br.ReadInt32() != PCKUtils.PCK_MAGIC)
+                using (var sourceReader = new PCKReader())
+                {
+                    // A complete open is intentional: it detects encrypted indexes and encrypted
+                    // file entries before any byte of the original file can be changed.
+                    if (!sourceReader.OpenFile(fullPath, logFileNamesProgress: false))
                     {
-                        progress?.ShowMessage("不是有效的 Godot PCK 檔案！", "錯誤", MessageType.Error);
+                        progress?.ShowMessage("無法完整讀取 PCK。檔案未修改。", "錯誤", MessageType.Error);
                         return false;
                     }
 
-                    bw.Write((int)newVersion.Pack);
-                    bw.Write((int)newVersion.Major);
-                    bw.Write((int)newVersion.Minor);
-                    bw.Write((int)newVersion.Revision);
+                    if (sourceReader.IsEncrypted)
+                    {
+                        progress?.ShowMessage("不支援變更加密 PCK 的版本資訊。檔案未修改。", "錯誤", MessageType.Error);
+                        return false;
+                    }
 
-                    progress?.ShowMessage($"版本已變更。新版本：{newVersion}", "進度", MessageType.Info);
+                    originalVersion = sourceReader.PCK_Version;
+                    if (newVersion.Pack != originalVersion.Pack)
+                    {
+                        progress?.ShowMessage(
+                            $"不允許變更 PCK 格式版本（Pack）。原始格式為 {originalVersion.Pack}，指定格式為 {newVersion.Pack}。\n此功能只修改 Godot 版本資訊，不會轉換 PCK 二進位格式。檔案未修改。",
+                            "錯誤", MessageType.Error);
+                        return false;
+                    }
+
+                    pckStartPosition = sourceReader.PCK_StartPosition;
+                    originalFileCount = sourceReader.PCK_FileCount;
+                    originalEmbedded = sourceReader.PCK_Embedded;
                 }
-                catch (Exception ex)
+
+                string directory = Path.GetDirectoryName(fullPath)
+                    ?? throw new ArgumentException("PCK 路徑沒有有效的上層資料夾。", nameof(filePath));
+                temporaryPath = Path.Combine(directory, ".godotpck-version-" + Guid.NewGuid().ToString("N") + ".tmp");
+
+                using (var source = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var target = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
                 {
-                    progress?.ShowMessage(ex, MessageType.Error);
-                    return false;
+                    source.CopyTo(target);
+                    if (target.Length != originalLength)
+                        throw new IOException("暫存檔案大小與原始 PCK 不一致。");
+
+                    long versionPosition = checked(pckStartPosition + sizeof(int));
+                    if (versionPosition < 0 || versionPosition > target.Length - (4L * sizeof(int)))
+                        throw new InvalidDataException("PCK 版本欄位超出檔案範圍。");
+
+                    target.Position = versionPosition;
+                    using (var writer = new BinaryWriter(target, System.Text.Encoding.UTF8, leaveOpen: true))
+                    {
+                        writer.Write(newVersion.Pack);
+                        writer.Write(newVersion.Major);
+                        writer.Write(newVersion.Minor);
+                        writer.Write(newVersion.Revision);
+                        writer.Flush();
+                    }
+                    target.Flush(flushToDisk: true);
                 }
+
+                // Validate the complete temporary file before replacing the original.
+                using (var verificationReader = new PCKReader())
+                {
+                    if (!verificationReader.OpenFile(temporaryPath, logFileNamesProgress: false))
+                        throw new InvalidDataException("修改後的暫存 PCK 無法重新開啟，已保留原始檔案。 ");
+                    if (verificationReader.IsEncrypted || verificationReader.PCK_Version != newVersion ||
+                        verificationReader.PCK_FileCount != originalFileCount ||
+                        verificationReader.PCK_Embedded != originalEmbedded ||
+                        verificationReader.PCK_StartPosition != pckStartPosition)
+                        throw new InvalidDataException("修改後的 PCK 驗證結果不一致，已保留原始檔案。");
+                }
+
+                File.Replace(temporaryPath, fullPath, null, ignoreMetadataErrors: true);
+                temporaryPath = null;
+
+                progress?.ShowMessage($"版本資訊已安全變更。新版本：{newVersion}", "進度", MessageType.Info);
+                progress?.Log("PCK 版本資訊變更完成；原始檔案已在驗證成功後才替換。");
                 return true;
             }
-            else
+            catch (Exception ex)
             {
-                progress?.ShowMessage($"指定的檔案不存在：「{filePath}」", "錯誤", MessageType.Error);
+                progress?.ShowMessage(ex, MessageType.Error);
+                progress?.Log(ex);
+                return false;
             }
-            return false;
+            finally
+            {
+                if (temporaryPath != null)
+                {
+                    try { File.Delete(temporaryPath); }
+                    catch (Exception cleanupException) { progress?.Log(cleanupException); }
+                }
+            }
         }
 
         /// <summary>

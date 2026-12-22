@@ -8,7 +8,6 @@ namespace PCKBruteforcer.Cmd
     public static class ConsoleCommands
     {
         static bool runWithArgs = false;
-        private static readonly string[] yesVariants = ["y", "yes", "true"];
 
         public static bool RunCommand(string[] args)
         {
@@ -17,9 +16,8 @@ namespace PCKBruteforcer.Cmd
             // Skip exe path
             try
             {
-                if (args.Length > 0)
-                    if (Path.GetFullPath(args[0]) == Path.GetFullPath(AppContext.BaseDirectory))
-                        args = args.Skip(1).ToArray();
+                if (args.Length > 0 && Path.GetFullPath(args[0]) == Path.GetFullPath(AppContext.BaseDirectory))
+                    args = args.Skip(1).ToArray();
             }
             catch (Exception ex)
             {
@@ -30,14 +28,11 @@ namespace PCKBruteforcer.Cmd
 
             if (args.Length > 0)
                 IterateCommands(
-                 () => { if (args[0] == "-h" || args[0] == "/?" || args[0] == "--help") HelpCommand(); },
-                 () => { if (args[0] == "-b") BruteforceCommand(args); },
-                 help
-                 );
+                    () => { if (args[0] == "-h" || args[0] == "/?" || args[0] == "--help") HelpCommand(); },
+                    () => { if (args[0] == "-b") BruteforceCommand(args); },
+                    help);
             else
-            {
                 help();
-            }
 
             return runWithArgs;
         }
@@ -55,11 +50,8 @@ namespace PCKBruteforcer.Cmd
         static void HelpCommand()
         {
             runWithArgs = true;
-
             Program.Log("說明：");
             Program.LogHelp();
-            return;
-
         }
 
         static void LogErr(string err)
@@ -86,6 +78,26 @@ namespace PCKBruteforcer.Cmd
             Program.ExitCode = res ? 0 : 4;
         }
 
+        static bool TryParseInMemory(string text, out bool value)
+        {
+            switch (text.Trim().ToLowerInvariant())
+            {
+                case "y":
+                case "yes":
+                case "true":
+                    value = true;
+                    return true;
+                case "n":
+                case "no":
+                case "false":
+                    value = false;
+                    return true;
+                default:
+                    value = false;
+                    return false;
+            }
+        }
+
         static void BruteforceCommand(string[] args)
         {
             runWithArgs = true;
@@ -96,35 +108,26 @@ namespace PCKBruteforcer.Cmd
             int threads = -1;
             bool inMem = true;
 
+            // -b + exe + pck + up to four optional values.
+            if (args.Length < 3 || args.Length > 7)
+            {
+                LogErrHelp($"引數數量不正確！預期為 3 到 7 個（包含 -b），實際收到 {args.Length} 個。");
+                return;
+            }
+
             try
             {
-                if (args.Length > 2)
-                {
-                    exePath = Path.GetFullPath(args[1]);
-                    pckPath = Path.GetFullPath(args[2]);
+                exePath = Path.GetFullPath(args[1]);
+                pckPath = Path.GetFullPath(args[2]);
 
-                    if (args.Length > 3)
-                    {
-                        startAdr = long.Parse(args[3]);
-                        if (args.Length > 4)
-                        {
-                            endAdr = long.Parse(args[4]);
-                            if (args.Length > 5)
-                            {
-                                threads = int.Parse(args[5]);
-                                if (args.Length > 6)
-                                {
-                                    inMem = yesVariants.Contains(args[6].ToLower());
-                                }
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    LogErrHelp($"引數數量不正確！預期為 2 到 6 個，實際收到 {args.Length} 個。");
-                    return;
-                }
+                if (args.Length > 3 && !long.TryParse(args[3], out startAdr))
+                    throw new FormatException("起始位址必須是有效的整數。");
+                if (args.Length > 4 && !long.TryParse(args[4], out endAdr))
+                    throw new FormatException("結束位址必須是有效的整數。");
+                if (args.Length > 5 && !int.TryParse(args[5], out threads))
+                    throw new FormatException("執行緒數量必須是有效的整數。");
+                if (args.Length > 6 && !TryParseInMemory(args[6], out inMem))
+                    throw new FormatException("記憶體參數只接受 y、yes、true、n、no 或 false。");
             }
             catch (Exception ex)
             {

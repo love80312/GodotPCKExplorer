@@ -76,33 +76,26 @@ namespace PCKBruteforcer.Cmd
         {
             FileInfo exeInfo = new FileInfo(exe);
             if (startAdr == -1)
-            {
                 startAdr = 0;
-            }
 
             if (endAdr == -1)
-            {
                 endAdr = exeInfo.Length;
-            }
 
             if (threadsCount == -1)
-            {
                 threadsCount = Math.Max(Environment.ProcessorCount - 1, 1);
-            }
 
-            var cancellationToken = new CancellationTokenSource();
+            using var cancellationToken = new CancellationTokenSource();
             var resultData = new Bruteforcer.ResultData();
 
             var bruteforcer = new Bruteforcer(
-                    disablePCKLogs_cb: () => ProgressReporterBrute.DisableLogs = true,
-                    enablePCKLogs_cb: () => ProgressReporterBrute.DisableLogs = false,
-                    setOutputText_cb: (t) => { if (!ProgressReporterBrute.DisableLogs) Log(t); },
-                    log_cb: (t) => Log(t),
-                    logException_cb: (ex) => Log(ex),
-                    reportProgress_cb: (d) => Log($"{d.ProgressPercent:F2}%，預估總計：{(d.RemainingTime + d.ElapsedTime):hh\\:mm\\:ss}，剩餘：{d.RemainingTime:hh\\:mm\\:ss}，已耗時：{d.ElapsedTime:hh\\:mm\\:ss}"),
-                    foundAlert_cb: (res) => { ProgressReporterBrute.DisableLogs = true; ExitCode = 0; resultData = res; },
-                    finished_cb: null
-                    )
+                disablePCKLogs_cb: () => ProgressReporterBrute.DisableLogs = true,
+                enablePCKLogs_cb: () => ProgressReporterBrute.DisableLogs = false,
+                setOutputText_cb: (t) => { if (!ProgressReporterBrute.DisableLogs) Log(t); },
+                log_cb: (t) => Log(t),
+                logException_cb: (ex) => Log(ex),
+                reportProgress_cb: (d) => Log($"{d.ProgressPercent:F2}%，預估總計：{(d.RemainingTime + d.ElapsedTime):hh\\:mm\\:ss}，剩餘：{d.RemainingTime:hh\\:mm\\:ss}，已耗時：{d.ElapsedTime:hh\\:mm\\:ss}"),
+                foundAlert_cb: (res) => { ProgressReporterBrute.DisableLogs = true; resultData = res; },
+                finished_cb: null)
             {
                 ReportUpdateInterval = 1,
             };
@@ -115,13 +108,13 @@ namespace PCKBruteforcer.Cmd
             if (resultData.found)
             {
                 Log($"找到加密金鑰：{resultData.key}");
-            }
-            else
-            {
-                Log("找不到加密金鑰。");
+                ExitCode = 0;
+                return true;
             }
 
-            return true;
+            Log("找不到加密金鑰，或搜尋未能完整完成。");
+            ExitCode = 4;
+            return false;
         }
     }
 }

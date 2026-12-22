@@ -23,6 +23,16 @@ namespace GodotPCKExplorer.UI.UIComponents
 
         bool called_by_code = true;
 
+        /// <summary>
+        /// Controls whether the binary Pack format selector is editable.
+        /// Version metadata editing must keep the original Pack format unchanged.
+        /// </summary>
+        public bool PackVersionSelectionEnabled
+        {
+            get => cb_ver.Enabled;
+            set => cb_ver.Enabled = value;
+        }
+
         public PCKVersionSelector()
         {
             InitializeComponent();

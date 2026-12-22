@@ -3,7 +3,7 @@
 	<PropertyGroup>
 		<PlatformTarget>x64</PlatformTarget>
 		<TargetFramework>net10.0</TargetFramework>
-				<ImplicitUsings>enable</ImplicitUsings>
+		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 
 		<IsPackable>false</IsPackable>
@@ -33,6 +33,7 @@
 	<ItemGroup>
 		<ProjectReference Include="..\Core\GodotPCKExplorer\GodotPCKExplorer.csproj" />
 		<ProjectReference Include="..\Explorer\Console\GodotPCKExplorer.Console.csproj" />
+		<ProjectReference Include="..\Bruteforcer\PCKBruteforcer\PCKBruteforcer.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -46,7 +47,7 @@
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 		<None Update="Test450.zip">
-		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 	</ItemGroup>
 
