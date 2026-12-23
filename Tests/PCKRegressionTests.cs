@@ -132,6 +132,8 @@ public sealed class PCKRegressionTests
     [TestCase(1, 3, 5, 0, true)]
     [TestCase(2, 4, 4, 0, true)]
     [TestCase(3, 4, 5, 0, true)]
+    [TestCase(4, 4, 6, ushort.MaxValue, false)]
+    [TestCase(4, 4, 7, 0, true)]
     [TestCase(2, 5, 0, 0, false)]
     [TestCase(3, 4, 4, 99, false)]
     [TestCase(-1, 4, 5, 0, false)]
@@ -145,7 +147,8 @@ public sealed class PCKRegressionTests
     [TestCase(2, 5, 0, 0, true)]
     [TestCase(3, 4, 0, 2, true)]
     [TestCase(3, 4, 5, 0, true)]
-    [TestCase(4, 4, 5, 0, false)]
+    [TestCase(4, 4, 5, 0, true)]
+    [TestCase(4, 4, 7, 0, true)]
     [TestCase(-1, 4, 5, 0, false)]
     [TestCase(3, -1, 5, 0, false)]
     public void IsPCKVersionStructurallySupported_DoesNotCoupleLayoutToEngineVersion(int pack, int major, int minor, int revision, bool expected)
@@ -173,6 +176,62 @@ public sealed class PCKRegressionTests
         using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
             PCKUtils.AddPadding(writer, PCKUtils.BUFFER_MAX_SIZE + 3);
         Assert.That(stream.Length, Is.EqualTo(PCKUtils.BUFFER_MAX_SIZE + 3));
+    }
+
+    [Test]
+    public void PCKReader_ReadsAndExtractsGodot47Format4WithRelativeFileBase()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        string sourceDirectory = Path.Combine(root, "source");
+        string pckPath = Path.Combine(root, "format4.pck");
+
+        try
+        {
+            Directory.CreateDirectory(sourceDirectory);
+            byte[] expected = Encoding.UTF8.GetBytes("Godot 4.7 PCK format 4 regression payload.");
+            File.WriteAllBytes(Path.Combine(sourceDirectory, "sample.txt"), expected);
+
+            var version = new PCKVersion((int)PCKUtils.PACK_VERSION.Godot_4_7, 4, 7, 0);
+            List<PCKPackerRegularFile> files = PCKUtils.GetListOfFilesToPack(sourceDirectory, version);
+            Assert.That(files, Has.Count.EqualTo(1));
+
+            Assert.That(PCKPacker.PackFiles(pckPath, false, files, version, alignment: 16), Is.True);
+            Assert.That(File.Exists(pckPath), Is.True);
+
+            using var reader = new PCKReader();
+            Assert.That(reader.OpenFile(pckPath, show_NotPCKError: false), Is.True);
+            Assert.That(reader.PCK_Version, Is.EqualTo(version));
+            Assert.That(reader.PCK_Flags, Is.EqualTo((int)PCKUtils.PCK_FLAG.REL_FILEBASE));
+            // The 64-byte reserved header ends at 0x68; 16-byte alignment places the first file at 0x70.
+            Assert.That(reader.PCK_FileBase, Is.EqualTo(0x70));
+            Assert.That(reader.PCK_IndexBase, Is.GreaterThan(reader.PCK_FileBase));
+            Assert.That(reader.Files, Has.Count.EqualTo(1));
+
+            PCKReaderFile entry = reader.Files.Values.Single();
+            Assert.That(entry.FilePath, Is.EqualTo("sample.txt"));
+            Assert.That(entry.Size, Is.EqualTo(expected.Length));
+
+            byte[] actualMD5 = PCKUtils.GetStreamMD5(
+                reader.ReaderStream!.BaseStream,
+                entry.Offset,
+                checked(entry.Offset + entry.ActualSize));
+            Assert.That(actualMD5, Is.EqualTo(MD5.HashData(expected)));
+
+            string extractionDirectory = Path.Combine(root, "extracted");
+            Assert.That(entry.ExtractFile(
+                extractionDirectory,
+                out string extractedPath,
+                out bool skippedExisted,
+                overwriteExisting: true,
+                checkMD5: true), Is.True);
+            Assert.That(skippedExisted, Is.False);
+            Assert.That(File.ReadAllBytes(extractedPath), Is.EqualTo(expected));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
     }
 
     [Test]
@@ -273,4 +332,3 @@ public sealed class PCKRegressionTests
     }
 
 }
-

@@ -30,6 +30,7 @@ namespace GodotPCKExplorer
             Godot_3 = 1,
             Godot_4 = 2,
             Godot_4_5 = 3,
+            Godot_4_7 = 4,
         }
 
         public const int PCK_MAGIC = 0x43504447;
@@ -62,6 +63,7 @@ namespace GodotPCKExplorer
             {(int)PACK_VERSION.Godot_3, new VersionLimitRanges(3,0,0, 3,ushort.MaxValue,ushort.MaxValue)},
             {(int)PACK_VERSION.Godot_4, new VersionLimitRanges(4,0,0, 4,4,ushort.MaxValue)},
             {(int)PACK_VERSION.Godot_4_5, new VersionLimitRanges(4,5,0, ushort.MaxValue,ushort.MaxValue,ushort.MaxValue)},
+            {(int)PACK_VERSION.Godot_4_7, new VersionLimitRanges(4,7,0, ushort.MaxValue,ushort.MaxValue,ushort.MaxValue)},
         };
 
 
