@@ -32,11 +32,47 @@ jobs:
       - name: Show SDK information
         run: dotnet --info
 
+      - name: Download Godot 4.7 stable (Linux x64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/Godot_v4.7-stable_linux.x86_64.zip"
+          install_dir="$RUNNER_TEMP/godot-4.7"
+          curl --fail --location --retry 3 \
+            "https://github.com/godotengine/godot/releases/download/4.7-stable/Godot_v4.7-stable_linux.x86_64.zip" \
+            --output "$archive"
+          mkdir -p "$install_dir"
+          unzip -q "$archive" -d "$install_dir"
+          chmod +x "$install_dir/Godot_v4.7-stable_linux.x86_64"
+
+      - name: Generate Godot 4.7 engine PCK fixture (unencrypted)
+        shell: bash
+        env:
+          GODOT_PCK_FIXTURE_OUTPUT: ${{ runner.temp }}/godot-pck-fixture/godot-4.7-unencrypted.pck
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$GODOT_PCK_FIXTURE_OUTPUT")"
+          "$RUNNER_TEMP/godot-4.7/Godot_v4.7-stable_linux.x86_64" \
+            --headless \
+            --path Tests/GDProjects/v470 \
+            --script res://generate_pck_fixture.gd
+          test -s "$GODOT_PCK_FIXTURE_OUTPUT"
+
       - name: Restore regression tests
         run: dotnet restore ./Tests/Tests.csproj -p:PlatformTarget=x64
 
       - name: Run regression tests
+        env:
+          GODOT_PCK_ENGINE_FIXTURE: ${{ runner.temp }}/godot-pck-fixture/godot-4.7-unencrypted.pck
         run: dotnet test ./Tests/Tests.csproj -c Release --no-restore -p:PlatformTarget=x64 --logger "console;verbosity=normal"
+
+      - name: Upload Godot 4.7 engine-generated PCK fixture
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-4.7-engine-pck-fixture
+          path: ${{ runner.temp }}/godot-pck-fixture/godot-4.7-unencrypted.pck
+          if-no-files-found: error
+          retention-days: 1
 
   build-test-publish:
     name: Build, test and package (Windows x64)
@@ -62,11 +98,27 @@ jobs:
       - name: Build solution
         run: dotnet build .\GodotPCKExplorer.sln -c Release --no-restore -p:PlatformTarget=x64
 
+      - name: Download Godot 4.7 engine-generated PCK fixture
+        uses: actions/download-artifact@v4
+        with:
+          name: godot-4.7-engine-pck-fixture
+          path: ${{ runner.temp }}\godot-pck-fixture
+
       - name: Run Windows x64 AES regression tests
         run: dotnet test .\Tests\Tests.csproj -c Release --no-build --no-restore -p:PlatformTarget=x64 --filter "FullyQualifiedName~Tests.PCKRegressionTests" --logger "console;verbosity=normal"
 
       - name: Run Windows x64 Format 2, Format 4 and Sparse Bundle regression tests
-        run: dotnet test .\Tests\Tests.csproj -c Release --no-build --no-restore -p:PlatformTarget=x64 --filter "FullyQualifiedName~Tests.PCKFormat" --logger "console;verbosity=normal"
+        shell: pwsh
+        env:
+          GODOT_PCK_ENGINE_FIXTURE: ${{ runner.temp }}\godot-pck-fixture\godot-4.7-unencrypted.pck
+        run: |
+          if (-not (Test-Path -LiteralPath $env:GODOT_PCK_ENGINE_FIXTURE -PathType Leaf)) {
+            throw "Godot 4.7 PCK fixture was not downloaded: $env:GODOT_PCK_ENGINE_FIXTURE"
+          }
+          dotnet test .\Tests\Tests.csproj -c Release --no-build --no-restore -p:PlatformTarget=x64 --filter "FullyQualifiedName~Tests.PCKFormat" --logger "console;verbosity=normal"
+
+      - name: Run Windows x64 real Godot export regression tests
+        run: dotnet test .\Tests\Tests.csproj -c Release --no-build --no-restore -p:PlatformTarget=x64 --filter "FullyQualifiedName~Tests.TestsWithFiles" --logger "console;verbosity=normal"
 
       - name: Read package version
         id: package-version
