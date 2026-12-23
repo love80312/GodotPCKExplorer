@@ -48,6 +48,7 @@ namespace GodotPCKExplorer
         {
             DIR_ENCRYPTED = 1 << 0,
             REL_FILEBASE = 1 << 1, // Added in 4.3 https://github.com/godotengine/godot/commit/7e65fd87253fecb630151bbc4c6ac31d5cfa01a0
+            SPARSE_BUNDLE = 1 << 2, // Godot 4.7: file contents are stored outside the PCK index.
         }
         [Flags]
         public enum PCK_FILE

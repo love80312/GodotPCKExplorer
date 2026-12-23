@@ -95,8 +95,10 @@ namespace GodotPCKExplorer.Cmd
 版本中的 PACK_VERSION 對應如下：
 	1：Godot 3（可能也包含更早版本）
 	2：Godot 4.0–4.4
-	3：Godot 4.5 以上
-加密功能目前僅適用於 Godot 4 的 .pck。
+	3：Godot 4.5 以上（Format 3）
+	4：Godot 4.7 以上（Format 4；Sparse Bundle 使用此格式）
+加密功能支援 Godot 4 PCK 的加密索引與單檔解密。
+Godot 4.7 Sparse Bundle 可從 .sparsepck、Android APK/AAB 開啟及擷取；目前不支援輸出 Sparse Bundle。
 
 {} 表示選用引數
 

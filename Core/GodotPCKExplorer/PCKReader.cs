@@ -39,6 +39,7 @@ namespace GodotPCKExplorer
         // Readers created by OpenFile(path) are owned here. Readers supplied by callers
         // through OpenFile(BinaryReader) remain owned by the caller.
         bool ownsReader = false;
+        PCKBundleSource? bundleSource;
         public Dictionary<string, PCKReaderFile> Files = new Dictionary<string, PCKReaderFile>();
         public string PackPath = "";
 
@@ -53,6 +54,9 @@ namespace GodotPCKExplorer
         public bool PCK_Embedded = false;
         public bool PCK_ContainsEncryptedFiles = false;
         public bool PCK_ContainsRemovalFiles = false;
+        public bool PCK_IsSparseBundle { get; private set; }
+        public byte[] PCK_SaltData { get; private set; } = Array.Empty<byte>();
+        public string PCK_Salt { get; private set; } = string.Empty;
 
         public byte[]? ReceivedEncryptionKey { get; private set; } = null;
 
@@ -105,6 +109,9 @@ namespace GodotPCKExplorer
             binReader = null;
             ownsReader = false;
 
+            bundleSource?.Dispose();
+            bundleSource = null;
+
             Files.Clear();
             PackPath = "";
 
@@ -120,6 +127,9 @@ namespace GodotPCKExplorer
             PCK_Embedded = false;
             PCK_ContainsEncryptedFiles = false;
             PCK_ContainsRemovalFiles = false;
+            PCK_IsSparseBundle = false;
+            PCK_SaltData = Array.Empty<byte>();
+            PCK_Salt = string.Empty;
 
             ReceivedEncryptionKey = null;
         }
@@ -203,26 +213,45 @@ namespace GodotPCKExplorer
         public bool OpenFile(string path, bool show_NotPCKError = true, bool readOnlyHeaderGodot4 = false, bool logFileNamesProgress = true, bool disableExceptions = false, Func<PCKReaderEncryptionKeyResult>? getEncryptionKey = null, CancellationToken? cancellationToken = null)
         {
             BinaryReader? reader = null;
+            PCKBundleSource? source = null;
 
             try
             {
                 path = Path.GetFullPath(path);
-                reader = new BinaryReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read));
+                string extension = Path.GetExtension(path);
+                bool isAndroidArchive = extension.Equals(".apk", StringComparison.OrdinalIgnoreCase) ||
+                    extension.Equals(".aab", StringComparison.OrdinalIgnoreCase);
+                if (isAndroidArchive && PCKBundleSource.TryOpenAndroidArchive(path, out source, out Stream? sparsePackStream))
+                {
+                    reader = new BinaryReader(sparsePackStream!, Encoding.UTF8, leaveOpen: false);
+                }
+                else
+                {
+                    // Preserve the original behavior for non-sparse APK/AAB files:
+                    // after a valid ZIP archive is found without assets.sparsepck,
+                    // try reading the whole file as a regular or embedded PCK.
+                    reader = new BinaryReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read));
+                }
             }
             catch (Exception ex)
             {
                 reader?.Dispose();
+                source?.Dispose();
                 PCKActions.progress?.ShowMessage(ex, MessageType.Error);
                 return false;
             }
 
-            var res = OpenFile(reader, show_NotPCKError, readOnlyHeaderGodot4, logFileNamesProgress, disableExceptions, getEncryptionKey, cancellationToken);
+            BinaryReader openedReader = reader ?? throw new InvalidOperationException("無法建立 PCK 讀取器。");
+            bool res = OpenFile(openedReader, show_NotPCKError, readOnlyHeaderGodot4, logFileNamesProgress,
+                disableExceptions, getEncryptionKey, cancellationToken, source);
             if (!res)
             {
-                reader?.Dispose();
+                openedReader.Dispose();
+                source?.Dispose();
                 return false;
             }
 
+            PackPath = path;
             ownsReader = true;
             return true;
         }
@@ -237,8 +266,9 @@ namespace GodotPCKExplorer
         /// <param name="disableExceptions">Disable throwing exceptions, useful mainly for debugging.</param>
         /// <param name="getEncryptionKey">Function for obtaining the encryption key. It will be called only if the file has an encrypted index (list of contents).</param>
         /// <param name="cancellationToken">Cancellation token to interrupt the extraction process.</param>
+        /// <param name="sparseBundleSource">Optional external asset source for a Sparse Bundle. Ownership transfers to this reader after a successful open.</param>
         /// <returns></returns>
-        public bool OpenFile(BinaryReader fileReader, bool show_NotPCKError = true, bool readOnlyHeaderGodot4 = false, bool logFileNamesProgress = true, bool disableExceptions = false, Func<PCKReaderEncryptionKeyResult>? getEncryptionKey = null, CancellationToken? cancellationToken = null)
+        public bool OpenFile(BinaryReader fileReader, bool show_NotPCKError = true, bool readOnlyHeaderGodot4 = false, bool logFileNamesProgress = true, bool disableExceptions = false, Func<PCKReaderEncryptionKeyResult>? getEncryptionKey = null, CancellationToken? cancellationToken = null, PCKBundleSource? sparseBundleSource = null)
         {
             var op = "開啟 PCK";
 
@@ -252,11 +282,17 @@ namespace GodotPCKExplorer
                 return false;
             }
 
+            PCKBundleSource? resolvedBundleSource = sparseBundleSource;
+            bool ownsResolvedBundleSource = false;
+            string? looseBundlePath = null;
             if (fileReader.BaseStream is FileStream fs)
             {
                 file_path = fs.Name;
+                if (!string.IsNullOrWhiteSpace(fs.Name))
+                    looseBundlePath = fs.Name;
             }
 
+            bool openSucceeded = false;
             try
             {
                 PCKActions.progress?.LogProgress(op, $"正在開啟：{file_path}");
@@ -334,16 +370,34 @@ namespace GodotPCKExplorer
                 if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4)
                 {
                     PCK_Flags = fileReader.ReadInt32();
-                    const int knownPackFlags = (int)PCKUtils.PCK_FLAG.DIR_ENCRYPTED | (int)PCKUtils.PCK_FLAG.REL_FILEBASE;
+                    const int knownPackFlags = (int)PCKUtils.PCK_FLAG.DIR_ENCRYPTED |
+                        (int)PCKUtils.PCK_FLAG.REL_FILEBASE |
+                        (int)PCKUtils.PCK_FLAG.SPARSE_BUNDLE;
                     if ((PCK_Flags & ~knownPackFlags) != 0)
                         throw new InvalidDataException($"PCK 標頭包含不支援的旗標：{PCK_Flags}。");
+                    PCK_IsSparseBundle = (PCK_Flags & (int)PCKUtils.PCK_FLAG.SPARSE_BUNDLE) != 0;
+                    if (PCK_IsSparseBundle &&
+                        (PCK_Version.Pack != (int)PCKUtils.PACK_VERSION.Godot_4_7 ||
+                         !PCKUtils.IsVersionInAllowedLimits(PCK_Version)))
+                        throw new InvalidDataException("Sparse Bundle 需要 Godot 4.7 以上支援的 PCK 格式版本 4。");
+
+                    if (PCK_IsSparseBundle && resolvedBundleSource == null && looseBundlePath != null)
+                    {
+                        resolvedBundleSource = new PCKBundleSource(looseBundlePath);
+                        ownsResolvedBundleSource = true;
+                    }
+
                     PCK_FileBaseAddressOffset = fileReader.BaseStream.Position;
                     PCK_FileBase = fileReader.ReadInt64();
 
-                    // Must always be true after 4.5
+                    // Sparse Bundle entries are external assets and do not use file_base.
+                    // Keep the raw header value for inspection, but do not apply embedded-PCK
+                    // address adjustment to a value that is deliberately unused.
+                    // Must always be true after 4.5 for regular PCK files.
                     // https://github.com/godotengine/godot/pull/105757#issuecomment-2832209137
                     // e8a02152c46ba3ddb8a2520ae6b4fa61059581de
-                    if (IsRelativeFileBase || PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4_5)
+                    if (!PCK_IsSparseBundle &&
+                        (IsRelativeFileBase || PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4_5))
                     {
                         PCK_FileBase = checked(PCK_FileBase + PCK_StartPosition);
                     }
@@ -355,15 +409,34 @@ namespace GodotPCKExplorer
                     }
                 }
 
-                if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4 &&
+                if (!PCK_IsSparseBundle && PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4 &&
                     (PCK_FileBase < PCK_StartPosition || PCK_FileBase > PCK_EndPosition))
                     throw new InvalidDataException("PCK 資料基底位址超出封裝範圍。");
 
                 PCKActions.progress?.LogProgress(op, $"版本：{PCK_Version.Pack}.{PCK_Version.Major}.{PCK_Version.Minor}.{PCK_Version.Revision}，旗標：{PCK_Flags}");
 
-                byte[] reservedHeader = fileReader.ReadBytes(16 * sizeof(int));
-                if (reservedHeader.Length != 16 * sizeof(int))
-                    throw new EndOfStreamException("PCK 標頭資料不完整。");
+                PCK_SaltData = Array.Empty<byte>();
+                PCK_Salt = string.Empty;
+                if (PCK_IsSparseBundle && IsEncryptedIndex &&
+                    PCK_Version.Pack == (int)PCKUtils.PACK_VERSION.Godot_4_7)
+                {
+                    // Godot 4.7 stores the 32-byte sparse asset salt in the first
+                    // half of the 64-byte reserved header, immediately after dir_offset.
+                    PCK_SaltData = fileReader.ReadBytes(32);
+                    if (PCK_SaltData.Length != 32)
+                        throw new EndOfStreamException("Sparse Bundle 的 salt 標頭資料不完整。");
+                    PCK_Salt = Encoding.Latin1.GetString(PCK_SaltData);
+
+                    byte[] reservedTail = fileReader.ReadBytes(32);
+                    if (reservedTail.Length != 32)
+                        throw new EndOfStreamException("PCK 標頭資料不完整。");
+                }
+                else
+                {
+                    byte[] reservedHeader = fileReader.ReadBytes(16 * sizeof(int));
+                    if (reservedHeader.Length != 16 * sizeof(int))
+                        throw new EndOfStreamException("PCK 標頭資料不完整。");
+                }
 
                 if (PCK_Version.Pack < (int)PCKUtils.PACK_VERSION.Godot_4_5)
                 {
@@ -387,6 +460,8 @@ namespace GodotPCKExplorer
                     PCKActions.progress?.LogProgress(op, "未讀取檔案索引，作業已完成！");
                     PackPath = file_path;
                     binReader = fileReader;
+                    bundleSource = resolvedBundleSource;
+                    openSucceeded = true;
                     return true;
                 }
 
@@ -499,7 +574,7 @@ namespace GodotPCKExplorer
                     PCKUtils.ValidatePCKVirtualPath(path);
                     long pos_of_ofs = tmp_reader.BaseStream.Position;
                     long storedOffset = tmp_reader.ReadInt64();
-                    long ofs = checked(storedOffset + PCK_FileBase);
+                    long ofs = PCK_IsSparseBundle ? 0 : checked(storedOffset + PCK_FileBase);
                     long size = tmp_reader.ReadInt64();
                     byte[] md5 = tmp_reader.ReadBytes(16);
                     if (md5.Length != 16)
@@ -516,14 +591,17 @@ namespace GodotPCKExplorer
                     if (PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4 && (flags & ~((int)PCKUtils.PCK_FILE.FLAG_ENCRYPTED | (int)PCKUtils.PCK_FILE.FLAG_REMOVAL)) != 0)
                         throw new InvalidDataException($"PCK 項目「{path}」包含不支援的檔案旗標。");
 
-                    if (size > 0)
+                    if (!PCK_IsSparseBundle)
                     {
-                        if (ofs < PCK_StartPosition || ofs > PCK_EndPosition || size > PCK_EndPosition - ofs)
-                            throw new InvalidDataException($"PCK 項目「{path}」的資料位址超出封裝範圍。");
-                    }
-                    else if (ofs < 0 || ofs > PCK_EndPosition)
-                    {
-                        throw new InvalidDataException($"空白 PCK 項目「{path}」的偏移位址無效。");
+                        if (size > 0)
+                        {
+                            if (ofs < PCK_StartPosition || ofs > PCK_EndPosition || size > PCK_EndPosition - ofs)
+                                throw new InvalidDataException($"PCK 項目「{path}」的資料位址超出封裝範圍。");
+                        }
+                        else if (ofs < 0 || ofs > PCK_EndPosition)
+                        {
+                            throw new InvalidDataException($"空白 PCK 項目「{path}」的偏移位址無效。");
+                        }
                     }
 
                     if (logFileNamesProgress)
@@ -532,12 +610,27 @@ namespace GodotPCKExplorer
                         PCKActions.progress?.LogProgress(op, (int)(((double)i / PCK_FileCount) * 100));
                     }
 
-                    var pckFile = new PCKReaderFile(fileReader, path, ofs, pos_of_ofs, size, md5, flags, PCK_Version);
-                    if (size > 0)
+                    if (PCK_IsSparseBundle && resolvedBundleSource == null)
+                        throw new InvalidDataException("此 Sparse Bundle 需要外部資產來源；請從原始資料夾、APK 或 AAB 開啟。");
+
+                    var pckFile = new PCKReaderFile(
+                        fileReader, path, ofs, pos_of_ofs, size, md5, flags, PCK_Version,
+                        PCK_IsSparseBundle ? resolvedBundleSource : null, PCK_Salt);
+                    if (PCK_IsSparseBundle ? !pckFile.IsRemoval : size > 0)
                     {
+                        // Sparse bundles store every live file externally, including
+                        // zero-length files. Removal records intentionally have no asset.
                         long actualSize = pckFile.ActualSize;
-                        if (actualSize < size || actualSize > PCK_EndPosition - ofs)
+                        if (PCK_IsSparseBundle)
+                        {
+                            // ActualSize validates the external asset's exact encoded length.
+                            if (actualSize < size)
+                                throw new InvalidDataException($"Sparse Bundle 項目「{path}」的資產長度無效。");
+                        }
+                        else if (actualSize < size || actualSize > PCK_EndPosition - ofs)
+                        {
                             throw new InvalidDataException($"PCK 項目「{path}」的編碼資料長度無效。");
+                        }
                     }
                     tmp_files.Add(pckFile);
 
@@ -600,8 +693,10 @@ namespace GodotPCKExplorer
                 PCKActions.progress?.LogProgress(op, 100);
                 PackPath = file_path;
                 binReader = fileReader;
+                bundleSource = resolvedBundleSource;
                 PCK_ContainsEncryptedFiles = Files.Any((f) => f.Value.IsEncrypted);
                 PCK_ContainsRemovalFiles = Files.Any((f) => f.Value.IsRemoval);
+                openSucceeded = true;
                 return true;
             }
             catch (Exception ex)
@@ -618,6 +713,8 @@ namespace GodotPCKExplorer
             }
             finally
             {
+                if (!openSucceeded && ownsResolvedBundleSource)
+                    resolvedBundleSource?.Dispose();
             }
         }
 
@@ -803,6 +900,11 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public bool RipPCKFileFromExe(string outPath, CancellationToken? cancellationToken = null)
         {
+            if (PCK_IsSparseBundle)
+            {
+                PCKActions.progress?.ShowMessage("Sparse Bundle 的檔案內容位於外部資產，不能只擷取索引並當成一般 PCK 使用。", "錯誤", MessageType.Error);
+                return false;
+            }
             if (!PCK_Embedded)
             {
                 PCKActions.progress?.ShowMessage("此檔案不含嵌入式 PCK。", "錯誤", MessageType.Error);
@@ -905,6 +1007,11 @@ namespace GodotPCKExplorer
         /// <returns><c>true</c> if successful</returns>
         public bool MergePCKFileIntoExe(string exePath, CancellationToken? cancellationToken = null)
         {
+            if (PCK_IsSparseBundle)
+            {
+                PCKActions.progress?.ShowMessage("Sparse Bundle 的檔案內容位於外部資產；目前不支援將索引單獨合併至 EXE。", "錯誤", MessageType.Error);
+                return false;
+            }
             if (binReader == null)
             {
                 PCKActions.progress?.ShowMessage("PCK 檔案尚未開啟或已關閉。", "錯誤", MessageType.Error);
@@ -1040,8 +1147,40 @@ namespace GodotPCKExplorer
             {
                 if (_actualSize == -2)
                 {
-                    if (IsEncrypted)
-                    {   // PCKEncryptedFileReader moves the position of the stream, so it needs to be moved back
+                    if (IsSparseBundle)
+                    {
+                        PCKBundleSource source = bundleSource
+                            ?? throw new InvalidOperationException("此檔案沒有 Sparse Bundle 外部資產來源。");
+                        long assetLength = source.GetAssetLength(sparseAssetVirtualPath, bundleSalt);
+                        if (IsEncrypted)
+                        {
+                            // Only the fixed-size header is needed to validate the encrypted
+                            // frame. In APK/AAB ZIPs, do not copy every large asset to a temp
+                            // file merely to inspect its length and declared plaintext size.
+                            byte[] header = source.ReadAssetPrefix(
+                                sparseAssetVirtualPath, bundleSalt, PCKPacker.ENCRYPTED_HEADER_SIZE);
+                            using var headerReader = new BinaryReader(new MemoryStream(header), Encoding.UTF8);
+                            headerReader.ReadBytes(16); // MD5
+                            long dataSize = headerReader.ReadInt64();
+                            if (dataSize < 0 || dataSize != Size)
+                                throw new InvalidDataException("Sparse Bundle 加密檔案標頭中的大小與 PCK 索引不一致。");
+                            headerReader.ReadBytes(mbedTLS.CHUNK_SIZE); // IV
+
+                            long encodedSize = checked(PCKPacker.ENCRYPTED_HEADER_SIZE +
+                                PCKUtils.AlignAddress(dataSize, (uint)mbedTLS.CHUNK_SIZE));
+                            if (encodedSize != assetLength)
+                                throw new InvalidDataException("Sparse Bundle 加密資產的編碼長度與標頭不一致。");
+                            _actualSize = encodedSize;
+                        }
+                        else
+                        {
+                            if (assetLength != Size)
+                                throw new InvalidDataException("Sparse Bundle 外部資產的大小與 PCK 索引不一致。");
+                            _actualSize = assetLength;
+                        }
+                    }
+                    else if (IsEncrypted)
+                    {   // PCKEncryptedFileReader moves the position of the stream, so it needs to be moved back.
                         long pos = StreamReader.BaseStream.Position;
                         try
                         {
@@ -1078,10 +1217,21 @@ namespace GodotPCKExplorer
         /// Pack Version
         /// </summary>
         public PCKVersion Version;
+        readonly PCKBundleSource? bundleSource;
+        readonly string bundleSalt;
+        // Keep the original index path. FilePath may be renamed in the UI when
+        // duplicate index entries are found, but sidecar lookup must use the path
+        // that Godot used when generating the sparse asset name.
+        readonly string sparseAssetVirtualPath;
 
-        public PCKReaderFile(BinaryReader reader, string path, long contentOffset, long positionOfOffsetValue, long size, byte[] MD5, int flags, PCKVersion pack_version)
+        public bool IsSparseBundle => bundleSource != null;
+
+        public PCKReaderFile(BinaryReader reader, string path, long contentOffset, long positionOfOffsetValue, long size, byte[] MD5, int flags, PCKVersion pack_version, PCKBundleSource? sparseBundleSource = null, string sparseBundleSalt = "")
         {
             this.StreamReader = reader;
+            bundleSource = sparseBundleSource;
+            bundleSalt = sparseBundleSalt ?? string.Empty;
+            sparseAssetVirtualPath = path;
             FilePath = path;
             Offset = contentOffset;
             PositionOfOffsetValue = positionOfOffsetValue;
@@ -1186,7 +1336,8 @@ namespace GodotPCKExplorer
 
                 if (Size > 0 && !IsRemoval)
                 {
-                    StreamReader.BaseStream.Seek(Offset, SeekOrigin.Begin);
+                    if (!IsSparseBundle)
+                        StreamReader.BaseStream.Seek(Offset, SeekOrigin.Begin);
 
                     bool write_raw_file()
                     {
@@ -1218,7 +1369,14 @@ namespace GodotPCKExplorer
                         }
                         else
                         {
-                            using var r = new PCKEncryptedFileReader(StreamReader, encKey);
+                            using Stream? sidecarStream = IsSparseBundle ? OpenSparseAsset() : null;
+                            using BinaryReader? sidecarReader = sidecarStream == null
+                                ? null
+                                : new BinaryReader(sidecarStream, Encoding.UTF8, leaveOpen: true);
+                            using var r = sidecarReader == null
+                                ? new PCKEncryptedFileReader(StreamReader, encKey)
+                                : new PCKEncryptedFileReader(sidecarReader, encKey, 0);
+
                             long written = 0;
                             foreach (var block in r.ReadDencryptedBlocks())
                             {
@@ -1300,11 +1458,25 @@ namespace GodotPCKExplorer
         /// Read file's memory as is
         /// </summary>
         /// <returns></returns>
+        Stream OpenSparseAsset()
+        {
+            if (bundleSource == null)
+                throw new InvalidOperationException("此檔案沒有 Sparse Bundle 外部資產來源。");
+            return bundleSource.OpenRead(sparseAssetVirtualPath, bundleSalt);
+        }
+
         public IEnumerable<ReadOnlyMemory<byte>> ReadMemoryBlocks()
         {
-            foreach (var block in PCKUtils.ReadStreamAsMemoryBlocks(StreamReader.BaseStream, Offset, Offset + ActualSize))
+            if (IsSparseBundle)
             {
-                yield return block;
+                using Stream assetStream = OpenSparseAsset();
+                foreach (var block in PCKUtils.ReadStreamAsMemoryBlocks(assetStream, 0, assetStream.Length))
+                    yield return block;
+            }
+            else
+            {
+                foreach (var block in PCKUtils.ReadStreamAsMemoryBlocks(StreamReader.BaseStream, Offset, Offset + ActualSize))
+                    yield return block;
             }
         }
     }
