@@ -1,10 +1,19 @@
-using static GodotPCKExplorer.UI.UIComponents.PCKVersionSelector;
+﻿using static GodotPCKExplorer.UI.UIComponents.PCKVersionSelector;
+using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace GodotPCKExplorer.UI
 {
     public partial class CreatePCKFile : Form
     {
         Dictionary<string, PCKPackerFile> filesToPack = [];
+        List<KeyValuePair<string, PCKPackerFile>> visiblePackEntries = [];
+        long allPackSize;
+        long visiblePackSize;
+        bool visiblePreviewPaths;
+        bool visiblePatchEnabled;
+        int virtualSortColumn = -1;
+        bool virtualSortAscending = true;
         readonly Font MatchCaseNormal;
         readonly Font MatchCaseStrikeout;
 
@@ -13,6 +22,9 @@ namespace GodotPCKExplorer.UI
         string currentSelectedDir = "";
         string currentSelectedPrefix = "";
         PCKReader pckReader = new();
+        string? loadedPatchEncryptionKey;
+        long loadedPatchTargetLength = -1;
+        DateTime loadedPatchTargetLastWriteUtc;
 
         DataGridViewCellStyle styleNormalFile = new DataGridViewCellStyle();
         DataGridViewCellStyle styleRealFile = new DataGridViewCellStyle();
@@ -73,6 +85,17 @@ namespace GodotPCKExplorer.UI
             cb_packFiltered.CheckedChanged += cb_packFiltered_CheckedChanged;
             cb_previewPaths.CheckedChanged += cb_previewPaths_CheckedChanged;
             cb_enable_patching.CheckedChanged += cb_enable_patching_CheckedChanged;
+
+            dataGridView1.VirtualMode = true;
+            dataGridView1.AllowUserToAddRows = false;
+            dataGridView1.AllowUserToDeleteRows = false;
+            dataGridView1.CellValueNeeded += dataGridView1_CellValueNeeded;
+            dataGridView1.CellFormatting += dataGridView1_CellFormatting;
+            dataGridView1.ColumnHeaderMouseClick += dataGridView1_ColumnHeaderMouseClick;
+            dataGridView1.KeyDown += dataGridView1_KeyDown;
+            foreach (DataGridViewColumn column in dataGridView1.Columns)
+                column.SortMode = DataGridViewColumnSortMode.Programmatic;
+            dataGridView1.RowCount = 0;
         }
 
         private void CreatePCKFile_Shown(object sender, EventArgs e)
@@ -93,84 +116,215 @@ namespace GodotPCKExplorer.UI
 
         void RegenerateFilesToPackList()
         {
-            if (cb_enable_patching.Checked && !string.IsNullOrWhiteSpace(tb_patch_target.Text))
+            bool patchEnabled = cb_enable_patching.Checked && !string.IsNullOrWhiteSpace(tb_patch_target.Text);
+            string targetPath = string.Empty;
+            if (patchEnabled)
             {
-                PCKReaderEncryptionKeyResult getEncKey()
+                try
                 {
-                    return new PCKReaderEncryptionKeyResult() { Key = GUIConfig.PackEncryptionKey ?? "" };
+                    targetPath = Path.GetFullPath(tb_patch_target.Text);
                 }
-
-                if (File.Exists(tb_patch_target.Text))
+                catch (Exception ex)
                 {
-                    if (!pckReader.OpenFile(tb_patch_target.Text, getEncryptionKey: getEncKey))
-                    {
-                        Program.ShowMessage("無法開啟要修補的 PCK 檔案。\n若檔案包含加密資料，請在「加密設定」中輸入加密金鑰。", "錯誤", MessageType.Error);
-                    }
-                }
-                else
-                {
-                    Program.ShowMessage("要修補的 PCK 檔案不存在。", "錯誤", MessageType.Error);
+                    Program.ShowMessage($"修補 PCK 路徑無效：\n{ex.Message}", "錯誤", MessageType.Error);
+                    return;
                 }
             }
-            else
+            string encryptionKey = GUIConfig.PackEncryptionKey ?? string.Empty;
+            PCKVersion version = pckVersionSelector1.GetVersion(true);
+            string sourceDirectory = currentSelectedDir;
+            string pathPrefix = tb_prefix.Text;
+
+            // A new source/patch generation invalidates the previous virtual row map.
+            // If the user cancels the new filter operation, never leave stale rows
+            // that could accidentally be packed from the previous source selection.
+            visiblePackEntries = [];
+            visiblePackSize = 0;
+            dataGridView1.RowCount = 0;
+            dataGridView1.ClearSelection();
+
+            if (patchEnabled && !File.Exists(targetPath))
             {
-                pckReader.Close();
+                Program.DoTaskWithProgressBar(_ => pckReader.Close(), this);
+                loadedPatchEncryptionKey = null;
+                loadedPatchTargetLength = -1;
+                filesToPack = [];
+                allPackSize = 0;
+                UpdateTableContent();
+                Program.ShowMessage("要修補的 PCK 檔案不存在。", "錯誤", MessageType.Error);
+                return;
             }
 
-            filesToPack = [];
+            bool sameLoadedTarget = patchEnabled && pckReader.IsOpened &&
+                string.Equals(pckReader.PackPath, targetPath, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(loadedPatchEncryptionKey, encryptionKey, StringComparison.Ordinal) &&
+                File.Exists(targetPath) &&
+                loadedPatchTargetLength == new FileInfo(targetPath).Length &&
+                loadedPatchTargetLastWriteUtc == File.GetLastWriteTimeUtc(targetPath);
 
-            var ver = pckVersionSelector1.GetVersion(true);
-            if (!ver.IsValid())
+            Dictionary<string, PCKPackerFile>? preparedFiles = null;
+            long preparedTotalSize = 0;
+            bool cancelled = false;
+            bool patchOpenFailed = false;
+            bool invalidVersion = !version.IsValid();
+
+            if (!patchEnabled && !pckReader.IsOpened && !Directory.Exists(sourceDirectory))
             {
+                filesToPack = [];
+                allPackSize = 0;
                 UpdateTableContent();
                 return;
             }
 
-            var files_scan = new List<PCKPackerRegularFile>();
-            if (Directory.Exists(currentSelectedDir))
-                Program.DoTaskWithProgressBar((t) => files_scan = PCKUtils.GetListOfFilesToPack(Path.GetFullPath(currentSelectedDir), ver, tb_prefix.Text, cancellationToken: t), this);
+            Program.DoTaskWithProgressBar(token =>
+            {
+                if (token.IsCancellationRequested)
+                {
+                    cancelled = true;
+                    return;
+                }
 
-            // Fill with PCK files
-            foreach (var file in pckReader.Files)
-                filesToPack[file.Key] = new PCKPackerPCKFile(file.Value);
+                if (patchEnabled && !sameLoadedTarget)
+                {
+                    PCKReaderEncryptionKeyResult getEncKey()
+                    {
+                        return new PCKReaderEncryptionKeyResult { Key = encryptionKey };
+                    }
 
-            // Replace by files from folder
-            foreach (var file in files_scan)
-                filesToPack[file.Path] = file;
+                    if (!pckReader.OpenFile(
+                        targetPath,
+                        logFileNamesProgress: false,
+                        getEncryptionKey: getEncKey,
+                        cancellationToken: token))
+                    {
+                        patchOpenFailed = !token.IsCancellationRequested;
+                        cancelled = token.IsCancellationRequested;
+                        return;
+                    }
+                }
+                else if (!patchEnabled)
+                {
+                    // A large dictionary can take noticeable time to clear; keep it off
+                    // the UI thread when patch mode is disabled.
+                    pckReader.Close();
+                }
 
+                if (invalidVersion)
+                {
+                    preparedFiles = new Dictionary<string, PCKPackerFile>();
+                    return;
+                }
+
+                var result = new Dictionary<string, PCKPackerFile>(
+                    pckReader.IsOpened ? pckReader.Files.Count : 0,
+                    StringComparer.Ordinal);
+                int processed = 0;
+                int progressInterval = Math.Max(4096, (pckReader.IsOpened ? pckReader.Files.Count : 0) / 100);
+
+                // Wrap existing PCK entries while the source reader is already on the
+                // worker. The UI never walks a large patch dictionary synchronously.
+                if (pckReader.IsOpened)
+                {
+                    foreach (var entry in pckReader.Files)
+                    {
+                        result[entry.Key] = new PCKPackerPCKFile(entry.Value);
+                        preparedTotalSize += entry.Value.Size;
+                        processed++;
+                        if (processed % progressInterval == 0)
+                            Program.LogProgress("整理修補清單", processed, "已處理：");
+                        if ((processed & 4095) == 0 && token.IsCancellationRequested)
+                        {
+                            cancelled = true;
+                            pckReader.Close();
+                            return;
+                        }
+                    }
+                }
+
+                // Folder enumeration also runs on this worker. GetListOfFilesToPack
+                // retains its existing safe path checks and cancellation behavior.
+                if (Directory.Exists(sourceDirectory))
+                {
+                    var scannedFiles = PCKUtils.GetListOfFilesToPack(
+                        Path.GetFullPath(sourceDirectory), version, pathPrefix, cancellationToken: token);
+                    int scannedCount = 0;
+                    foreach (var file in scannedFiles)
+                    {
+                        if (result.TryGetValue(file.Path, out PCKPackerFile? replaced))
+                            preparedTotalSize -= replaced.Size;
+                        result[file.Path] = file;
+                        preparedTotalSize += file.Size;
+                        scannedCount++;
+                        if ((scannedCount & 4095) == 0 && token.IsCancellationRequested)
+                        {
+                            cancelled = true;
+                            if (!sameLoadedTarget)
+                                pckReader.Close();
+                            return;
+                        }
+                    }
+                }
+
+                if (token.IsCancellationRequested)
+                {
+                    cancelled = true;
+                    if (!sameLoadedTarget)
+                        pckReader.Close();
+                    return;
+                }
+
+                preparedFiles = result;
+            }, this);
+
+            if (cancelled)
+            {
+                filesToPack = [];
+                allPackSize = 0;
+                UpdateTableContent();
+                return;
+            }
+
+            if (patchOpenFailed)
+            {
+                pckReader.Close();
+                loadedPatchEncryptionKey = null;
+                loadedPatchTargetLength = -1;
+                filesToPack = [];
+                allPackSize = 0;
+                UpdateTableContent();
+                Program.ShowMessage("無法開啟要修補的 PCK 檔案。\n若檔案包含加密資料，請在「加密設定」中輸入加密金鑰。", "錯誤", MessageType.Error);
+                return;
+            }
+
+            if (patchEnabled && !sameLoadedTarget && pckReader.IsOpened)
+            {
+                loadedPatchEncryptionKey = encryptionKey;
+                loadedPatchTargetLength = new FileInfo(targetPath).Length;
+                loadedPatchTargetLastWriteUtc = File.GetLastWriteTimeUtc(targetPath);
+            }
+            else if (!patchEnabled)
+            {
+                loadedPatchEncryptionKey = null;
+                loadedPatchTargetLength = -1;
+            }
+
+            filesToPack = preparedFiles ?? [];
+            allPackSize = preparedTotalSize;
+            virtualSortColumn = -1;
+            virtualSortAscending = true;
             UpdateTableContent();
         }
 
-        IEnumerable<PCKPackerFile> GetFilesList()
+        IEnumerable<PCKPackerFile> GetFilesList(bool packFiltered)
         {
-            if (cb_packFiltered.Checked)
-            {
-                var filteredRows = new List<PCKPackerFile>();
-                foreach (DataGridViewRow i in dataGridView1.Rows)
-                {
-                    string file = (string)(i.Cells[0].Tag ?? throw new NullReferenceException("Tag"));
-                    if (filesToPack.TryGetValue(file, out PCKPackerFile? value))
-                        filteredRows.Add(value);
-                }
-
-                return filteredRows;
-            }
-            else
-            {
-                return filesToPack.Values;
-            }
+            return packFiltered
+                ? visiblePackEntries.Select(entry => entry.Value)
+                : filesToPack.Values;
         }
 
         void CalculatePCKSize()
         {
-            long size = 0;
-
-            var files = GetFilesList();
-            foreach (var f in files)
-            {
-                size += f.Size;
-            }
-
+            long size = cb_packFiltered.Checked ? visiblePackSize : allPackSize;
             l_total_size.Text = $"總大小：約{Utils.SizeSuffix(size)}";
             l_total_count.Text = $"檔案數量： {filesToPack.Count}";
         }
@@ -178,72 +332,218 @@ namespace GodotPCKExplorer.UI
         void UpdateTableContent()
         {
             bool preview = cb_previewPaths.Checked;
-            bool patch_enabled = cb_enable_patching.Checked && pckReader.IsOpened;
-            bool contains_removal = filesToPack.Any(f => f.Value.IsRemoval);
+            bool patchEnabled = cb_enable_patching.Checked && pckReader.IsOpened;
+            string filter = searchText.Text;
+            bool hasFilter = !string.IsNullOrWhiteSpace(filter);
+            bool matchCase = GUIConfig.Instance.MatchCaseFilterPackingForm;
+            List<KeyValuePair<string, PCKPackerFile>>? preparedEntries = null;
+            long preparedVisibleSize = 0;
+            bool containsRemoval = false;
+            bool completed = true;
 
-            DataGridViewCellStyle current_styleRealFile = styleNormalFile;
-            DataGridViewCellStyle current_stylePCKFile = styleNormalFile;
-
-            DataGridViewCellStyle current_styleRealFileSize = styleNormalFileSize;
-            DataGridViewCellStyle current_stylePCKFileSize = styleNormalFileSize;
-
-            if (patch_enabled)
+            void BuildVisibleEntries(CancellationToken token)
             {
-                current_styleRealFile = styleRealFile;
-                current_stylePCKFile = stylePCKFile;
+                Regex? filterRegex = null;
+                if (hasFilter)
+                {
+                    string pattern = Utils.WildCardToRegular(matchCase ? filter : filter.ToLowerInvariant());
+                    filterRegex = new Regex(pattern, matchCase ? RegexOptions.None : RegexOptions.CultureInvariant);
+                }
 
-                current_styleRealFileSize = styleRealFileSize;
-                current_stylePCKFileSize = stylePCKFileSize;
+                var entries = new List<KeyValuePair<string, PCKPackerFile>>(
+                    Math.Min(filesToPack.Count, 8192));
+                int processed = 0;
+                int progressInterval = Math.Max(4096, filesToPack.Count / 100);
+                long visibleSize = 0;
+                bool hasRemoval = false;
 
-                dataGridView1.Columns["patch"]!.Visible = true;
+                foreach (var entry in filesToPack)
+                {
+                    hasRemoval |= entry.Value.IsRemoval;
+                    bool matches = !hasFilter || filterRegex!.IsMatch(
+                        matchCase ? entry.Key : entry.Key.ToLowerInvariant());
+                    if (matches && (!patchEnabled || preview || entry.Value is PCKPackerRegularFile))
+                    {
+                        entries.Add(entry);
+                        visibleSize += entry.Value.Size;
+                    }
+
+                    processed++;
+                    if (processed % progressInterval == 0 || processed == filesToPack.Count)
+                        Program.LogProgress("整理封裝清單", processed, "已處理：");
+                    if ((processed & 4095) == 0 && token.IsCancellationRequested)
+                    {
+                        completed = false;
+                        return;
+                    }
+                }
+
+                if (token.IsCancellationRequested)
+                {
+                    completed = false;
+                    return;
+                }
+
+                SortVisiblePackEntries(entries, preview);
+                if (token.IsCancellationRequested)
+                {
+                    completed = false;
+                    return;
+                }
+                preparedEntries = entries;
+                preparedVisibleSize = visibleSize;
+                containsRemoval = hasRemoval;
+            }
+
+            if (filesToPack.Count >= 50_000 && IsHandleCreated && !IsDisposed)
+                Program.DoTaskWithProgressBar(BuildVisibleEntries, this);
+            else
+                BuildVisibleEntries(CancellationToken.None);
+
+            if (!completed || preparedEntries == null)
+                return;
+
+            visiblePackEntries = preparedEntries;
+            visiblePackSize = preparedVisibleSize;
+            visiblePreviewPaths = preview;
+            visiblePatchEnabled = patchEnabled;
+            dataGridView1.Columns["patch"]!.Visible = patchEnabled;
+            dataGridView1.Columns["removal"]!.Visible = containsRemoval;
+            dataGridView1.RowCount = visiblePackEntries.Count;
+            dataGridView1.ClearSelection();
+            dataGridView1.Invalidate();
+            CalculatePCKSize();
+        }
+
+        private void dataGridView1_CellValueNeeded(object? sender, DataGridViewCellValueEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.RowIndex >= visiblePackEntries.Count ||
+                e.ColumnIndex < 0 || e.ColumnIndex >= dataGridView1.Columns.Count)
+                return;
+
+            PCKPackerFile file = visiblePackEntries[e.RowIndex].Value;
+            e.Value = dataGridView1.Columns[e.ColumnIndex].Name switch
+            {
+                "filePath" => file is PCKPackerRegularFile regular && !visiblePreviewPaths
+                    ? regular.OriginalPath : file.Path,
+                "size" => GetPackFileSizeDisplay(file),
+                "patch" => file is PCKPackerRegularFile ? "*" : string.Empty,
+                "removal" => file.IsRemoval ? "*" : string.Empty,
+                _ => null
+            };
+        }
+
+        private string GetPackFileSizeDisplay(PCKPackerFile file)
+        {
+            if (file is PCKPackerRegularFile regular &&
+                pckReader.Files.TryGetValue(regular.Path, out PCKReaderFile? original))
+                return $"{Utils.SizeSuffix(original.Size)} -> {Utils.SizeSuffix(file.Size)}";
+            return Utils.SizeSuffix(file.Size);
+        }
+
+        private void dataGridView1_CellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.RowIndex >= visiblePackEntries.Count)
+                return;
+
+            bool isRegular = visiblePackEntries[e.RowIndex].Value is PCKPackerRegularFile;
+            if (e.ColumnIndex == 0)
+                e.CellStyle = !visiblePatchEnabled ? styleNormalFile : isRegular ? styleRealFile : stylePCKFile;
+            else if (e.ColumnIndex == 1)
+                e.CellStyle = !visiblePatchEnabled ? styleNormalFileSize : isRegular ? styleRealFileSize : stylePCKFileSize;
+        }
+
+        private void dataGridView1_ColumnHeaderMouseClick(object? sender, DataGridViewCellMouseEventArgs e)
+        {
+            if (e.ColumnIndex < 0 || e.ColumnIndex >= dataGridView1.Columns.Count || visiblePackEntries.Count < 2)
+                return;
+
+            if (virtualSortColumn == e.ColumnIndex)
+                virtualSortAscending = !virtualSortAscending;
+            else
+            {
+                virtualSortColumn = e.ColumnIndex;
+                virtualSortAscending = true;
+            }
+
+            if (visiblePackEntries.Count >= 50_000)
+            {
+                var sortedEntries = new List<KeyValuePair<string, PCKPackerFile>>(visiblePackEntries);
+                bool sortCompleted = false;
+                Program.DoTaskWithProgressBar(token =>
+                {
+                    if (token.IsCancellationRequested)
+                        return;
+                    Program.LogProgress("排序封裝清單", PCKUtils.UnknownProgressStatus);
+                    SortVisiblePackEntries(sortedEntries, visiblePreviewPaths);
+                    sortCompleted = !token.IsCancellationRequested;
+                }, this);
+
+                if (!sortCompleted)
+                    return;
+                visiblePackEntries = sortedEntries;
             }
             else
             {
-                dataGridView1.Columns["patch"]!.Visible = false;
+                SortVisiblePackEntries(visiblePackEntries, visiblePreviewPaths);
             }
 
-            dataGridView1.Columns["removal"]!.Visible = contains_removal;
+            dataGridView1.ClearSelection();
+            dataGridView1.Invalidate();
+        }
 
-            dataGridView1.Rows.Clear();
-            List<DataGridViewRow> tmp_rows = [];
+        private void SortVisiblePackEntries(List<KeyValuePair<string, PCKPackerFile>> entries, bool preview)
+        {
+            if (virtualSortColumn < 0 || entries.Count < 2)
+                return;
 
-            foreach (var f in filesToPack)
+            Comparison<KeyValuePair<string, PCKPackerFile>> comparison = virtualSortColumn switch
             {
-                if (string.IsNullOrWhiteSpace(searchText.Text) ||
-                    (!string.IsNullOrWhiteSpace(searchText.Text) && Utils.IsMatchWildCard(f.Key, searchText.Text, GUIConfig.Instance.MatchCaseFilterPackingForm)))
+                0 => (left, right) => StringComparer.CurrentCulture.Compare(
+                    GetPackFileDisplayPath(left.Value, preview), GetPackFileDisplayPath(right.Value, preview)),
+                1 => (left, right) => left.Value.Size.CompareTo(right.Value.Size),
+                2 => (left, right) => (left.Value is PCKPackerRegularFile).CompareTo(right.Value is PCKPackerRegularFile),
+                3 => (left, right) => left.Value.IsRemoval.CompareTo(right.Value.IsRemoval),
+                _ => (left, right) => 0
+            };
+
+            if (virtualSortAscending)
+                entries.Sort(comparison);
+            else
+                entries.Sort((left, right) => comparison(right, left));
+        }
+
+        private static string GetPackFileDisplayPath(PCKPackerFile file, bool preview)
+        {
+            return file is PCKPackerRegularFile regular && !preview ? regular.OriginalPath : file.Path;
+        }
+
+        private void dataGridView1_KeyDown(object? sender, KeyEventArgs e)
+        {
+            if (e.KeyCode != Keys.Delete || dataGridView1.SelectedRows.Count == 0)
+                return;
+
+            string[] selectedPaths = dataGridView1.SelectedRows
+                .Cast<DataGridViewRow>()
+                .Select(row => row.Index >= 0 && row.Index < visiblePackEntries.Count
+                    ? visiblePackEntries[row.Index].Key : string.Empty)
+                .Where(path => path.Length > 0)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (selectedPaths.Length == 0)
+                return;
+
+            foreach (string path in selectedPaths)
+            {
+                if (filesToPack.TryGetValue(path, out PCKPackerFile? file))
                 {
-                    if (patch_enabled && !preview)
-                    {
-                        if (f.Value is not PCKPackerRegularFile)
-                            continue;
-                    }
-
-                    var tmpRow = new DataGridViewRow();
-                    if (f.Value is PCKPackerRegularFile rf)
-                    {
-                        tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = preview ? f.Value.Path : rf.OriginalPath, Tag = f.Value.Path, Style = current_styleRealFile });
-                        if (pckReader.Files.TryGetValue(rf.Path, out var orig_file))
-                            tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = $"{Utils.SizeSuffix(orig_file.Size)} -> {Utils.SizeSuffix(f.Value.Size)}", Tag = f.Value.Size, Style = current_styleRealFileSize });
-                        else
-                            tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = Utils.SizeSuffix(f.Value.Size), Tag = f.Value.Size, Style = current_styleRealFileSize });
-                        tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = "*", Tag = true });
-                    }
-                    else
-                    {
-                        tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = f.Value.Path, Tag = f.Value.Path, Style = current_stylePCKFile });
-                        tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = Utils.SizeSuffix(f.Value.Size), Tag = f.Value.Size, Style = current_stylePCKFileSize });
-                        tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = "", Tag = false });
-                    }
-
-                    tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = f.Value.IsRemoval ? "*" : string.Empty, Tag = f.Value.IsRemoval });
-
-                    tmp_rows.Add(tmpRow);
+                    allPackSize -= file.Size;
+                    filesToPack.Remove(path);
                 }
             }
-
-            dataGridView1.Rows.AddRange([.. tmp_rows]);
-
-            CalculatePCKSize();
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            UpdateTableContent();
         }
 
         void UpdateMatchCaseFilterButton()
@@ -265,12 +565,6 @@ namespace GodotPCKExplorer.UI
         private void CreatePCKFile_FormClosed(object sender, FormClosedEventArgs e)
         {
             pckReader.Close();
-        }
-
-        private void dataGridView1_UserDeletedRow(object? sender, DataGridViewRowEventArgs e)
-        {
-            filesToPack.Remove((string)(e.Row.Cells[0].Tag ?? throw new NullReferenceException("Tag")));
-            CalculatePCKSize();
         }
 
         private void btn_create_Click(object? sender, EventArgs e)
@@ -298,39 +592,31 @@ namespace GodotPCKExplorer.UI
             {
                 bool p_res = false;
 
-                // TODO temp. Encrypt every real file if needed
-                foreach (var f in filesToPack)
-                    if (f.Value is PCKPackerRegularFile rf)
-                        rf.IsEncrypted = cb_enable_encryption.Checked && GUIConfig.Instance.PackEncryptFiles;
+                // Snapshot UI options before entering the worker. Large source lists
+                // are enumerated and prepared only on the background thread.
+                bool packFiltered = cb_packFiltered.Checked;
+                bool encryptPack = cb_enable_encryption.Checked;
+                bool encryptFiles = encryptPack && GUIConfig.Instance.PackEncryptFiles;
+                bool encryptIndex = encryptPack && GUIConfig.Instance.PackEncryptIndex;
+                bool embedPack = cb_embed.Checked;
+                uint alignment = (uint)nud_alignment.Value;
+                string? encryptionKey = encryptPack ? GUIConfig.PackEncryptionKey : null;
+                string versionText = ver.ToString();
 
                 Program.DoTaskWithProgressBar((t) =>
                 {
-                    if (cb_enable_encryption.Checked)
-                    {
-                        p_res = PCKActions.Pack(
-                            GetFilesList(),
-                            file,
-                            ver.ToString(),
-                            (uint)nud_alignment.Value,
-                            cb_embed.Checked,
-                            GUIConfig.PackEncryptionKey,
-                            GUIConfig.Instance.PackEncryptIndex,
-                            t
-                            );
-                    }
-                    else
-                    {
-                        p_res = PCKActions.Pack(
-                            GetFilesList(),
-                            file,
-                            ver.ToString(),
-                            (uint)nud_alignment.Value,
-                            cb_embed.Checked,
-                            null,
-                            false,
-                            t
-                            );
-                    }
+                    foreach (PCKPackerRegularFile regularFile in filesToPack.Values.OfType<PCKPackerRegularFile>())
+                        regularFile.IsEncrypted = encryptFiles;
+
+                    p_res = PCKActions.Pack(
+                        GetFilesList(packFiltered),
+                        file,
+                        versionText,
+                        alignment,
+                        embedPack,
+                        encryptionKey,
+                        encryptIndex,
+                        t);
                 }, this);
 
                 GUIConfig.Instance.PackVersion = ver;
@@ -345,28 +631,6 @@ namespace GodotPCKExplorer.UI
                 GUIConfig.Instance.PackPatchingTarget = tb_patch_target.Text;
 
                 GUIConfig.Instance.Save();
-            }
-        }
-
-        private void dataGridView1_SortCompare(object? sender, DataGridViewSortCompareEventArgs e)
-        {
-            if (e.Column.Index != 1 && e.Column.Index != 2)
-            {
-                e.Handled = false;
-                return;
-            }
-
-            if (e.Column.Index == 1)
-            {
-                e.SortResult = ((long)(dataGridView1.Rows[e.RowIndex1].Cells[1].Tag ?? throw new NullReferenceException("Tag")))
-                    .CompareTo((long)(dataGridView1.Rows[e.RowIndex2].Cells[1].Tag ?? throw new NullReferenceException("Tag")));
-                e.Handled = true;
-            }
-            else if (e.Column.Index == 2)
-            {
-                e.SortResult = ((bool)(dataGridView1.Rows[e.RowIndex1].Cells[2].Tag ?? throw new NullReferenceException("Tag")))
-                    .CompareTo((bool)(dataGridView1.Rows[e.RowIndex2].Cells[2].Tag ?? throw new NullReferenceException("Tag")));
-                e.Handled = true;
             }
         }
 

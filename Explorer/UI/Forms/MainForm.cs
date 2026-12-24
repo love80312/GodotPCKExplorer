@@ -1,4 +1,6 @@
-﻿using GodotPCKExplorer.GlobalShared;
+﻿using System.Globalization;
+using System.Text.RegularExpressions;
+using GodotPCKExplorer.GlobalShared;
 
 namespace GodotPCKExplorer.UI
 {
@@ -15,6 +17,10 @@ namespace GodotPCKExplorer.UI
         string? onLoadOpenPCKFileEncKey = null;
 
         long TotalOpenedSize = 0;
+        List<PCKReaderFile> visibleFiles = new();
+        int virtualSortColumn = -1;
+        bool virtualSortAscending = true;
+        bool isOpeningFile;
 
         public ExplorerMainForm(string openFile = "", string? encKey = null)
         {
@@ -45,16 +51,23 @@ namespace GodotPCKExplorer.UI
             UpdateStatuStrip();
             UpdateMatchCaseFilterButton();
 
+            dataGridView1.VirtualMode = true;
+            dataGridView1.AllowUserToAddRows = false;
+            dataGridView1.CellValueNeeded += dataGridView1_CellValueNeeded;
+            dataGridView1.ColumnHeaderMouseClick += dataGridView1_ColumnHeaderMouseClick;
+            foreach (DataGridViewColumn column in dataGridView1.Columns)
+                column.SortMode = DataGridViewColumnSortMode.Programmatic;
+
             UpdateListOfPCKContent();
 
             dataGridView1.SelectionChanged += (o, e) => UpdateStatuStrip();
             extractToolStripMenuItem.Enabled = false;
 
-            copyPathToolStripMenuItem.Click += (o, e) => { if (cms_table_row.Tag != null) { var text = dataGridView1.Rows[(int)cms_table_row.Tag].Cells[0].Value; if (text != null) Clipboard.SetText(text.ToString() ?? ""); } };
-            copyOffsetToolStripMenuItem.Click += (o, e) => { if (cms_table_row.Tag != null) { var text = dataGridView1.Rows[(int)cms_table_row.Tag].Cells[1].Value; if (text != null) Clipboard.SetText(text.ToString() ?? ""); } };
-            copySizeToolStripMenuItem.Click += (o, e) => { if (cms_table_row.Tag != null) { var text = dataGridView1.Rows[(int)cms_table_row.Tag].Cells[2].Value; if (text != null) Clipboard.SetText(text.ToString() ?? ""); } };
-            copySizeInBytesToolStripMenuItem.Click += (o, e) => { if (cms_table_row.Tag != null) { var text = dataGridView1.Rows[(int)cms_table_row.Tag].Cells[2].Tag; if (text != null) Clipboard.SetText(text.ToString() ?? ""); } };
-            copyMD5ToolStripMenuItem.Click += (o, e) => { if (cms_table_row.Tag != null) { var text = dataGridView1.Rows[(int)cms_table_row.Tag].Cells[1].Tag; if (text != null) Clipboard.SetText(text.ToString() ?? ""); } };
+            copyPathToolStripMenuItem.Click += (o, e) => CopyVirtualFileValue(file => file.FilePath);
+            copyOffsetToolStripMenuItem.Click += (o, e) => CopyVirtualFileValue(file => file.Offset.ToString(CultureInfo.InvariantCulture));
+            copySizeToolStripMenuItem.Click += (o, e) => CopyVirtualFileValue(file => Utils.SizeSuffix(file.Size));
+            copySizeInBytesToolStripMenuItem.Click += (o, e) => CopyVirtualFileValue(file => file.Size.ToString(CultureInfo.InvariantCulture));
+            copyMD5ToolStripMenuItem.Click += (o, e) => CopyVirtualFileValue(file => PCKUtils.ByteArrayToHexString(file.MD5, ""));
 
             searchText.KeyDown += new KeyEventHandler(searchText_KeyDown);
 
@@ -289,56 +302,170 @@ namespace GodotPCKExplorer.UI
 
         public void OpenFile(string path, string? encKey = null)
         {
-            CloseFile();
-            bool enc_dialog_canceled = false;
+            if (isOpeningFile || IsDisposed)
+                return;
 
-            path = Path.GetFullPath(path);
-            string? encryption_key = null;
-
-            PCKReaderEncryptionKeyResult get_enc_key()
+            isOpeningFile = true;
+            try
             {
-                if (!string.IsNullOrWhiteSpace(encKey))
+                path = Path.GetFullPath(path);
+                PrepareExplorerViewForLoading();
+                bool enc_dialog_canceled = false;
+                bool load_canceled = false;
+                bool openSucceeded = false;
+                bool listPrepared = false;
+                List<PCKReaderFile>? preparedFiles = null;
+                long preparedTotalSize = 0;
+
+                PCKReaderEncryptionKeyResult get_enc_key()
                 {
-                    encryption_key = encKey;
-                    return new PCKReaderEncryptionKeyResult() { Key = encKey };
-                }
-                else
-                {
+                    if (!string.IsNullOrWhiteSpace(encKey))
+                        return new PCKReaderEncryptionKeyResult() { Key = encKey };
+
                     var res = GetEncryptionKey();
-                    encryption_key = res.Key;
                     enc_dialog_canceled = res.IsCancelled;
                     return res;
                 }
-            }
 
-            if (pckReader.OpenFile(path, getEncryptionKey: () => InvokeRequired ? Invoke(get_enc_key) : get_enc_key()))
-            {
-                var enc_text = GetEncryptionStatusString();
-                Text = $"\"{Utils.GetShortPath(pckReader.PackPath, 50)}\" 封裝版本：{pckReader.PCK_Version.Pack}. Godot 版本：{pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}{enc_text}";
-
-                TotalOpenedSize = 0;
-
-                foreach (var f in pckReader.Files.Values)
+                // Parse the PCK and prepare the virtual-list index on the same worker.
+                // No per-file DataGridView rows or TreeNodes are created during this pass.
+                Program.DoTaskWithProgressBar(token =>
                 {
-                    TotalOpenedSize += f.Size;
-                }
+                    // PCKReader.OpenFile closes the previous reader internally;
+                    // calling it here keeps the potentially large dictionary clear
+                    // on this worker rather than on the WinForms message thread.
+                    openSucceeded = pckReader.OpenFile(
+                        path,
+                        logFileNamesProgress: false,
+                        getEncryptionKey: () => InvokeRequired ? (PCKReaderEncryptionKeyResult)Invoke(get_enc_key) : get_enc_key(),
+                        cancellationToken: token);
 
-                searchText.Text = "";
-                extractToolStripMenuItem.Enabled = true;
+                    if (openSucceeded && !token.IsCancellationRequested)
+                    {
+                        try
+                        {
+                            var files = pckReader.Files;
+                            preparedFiles = new List<PCKReaderFile>(files.Count);
+                            int processed = 0;
+                            int progressInterval = Math.Max(4096, files.Count / 100);
+                            foreach (var entry in files)
+                            {
+                                preparedFiles.Add(entry.Value);
+                                preparedTotalSize += entry.Value.Size;
+                                processed++;
 
-                GUIConfig.Instance.Save();
-                UpdateRecentList(path, false, pckReader.IsEncrypted);
-                UpdateStatuStrip();
-                UpdateListOfPCKContent();
-            }
-            else
-            {
-                if (enc_dialog_canceled)
+                                if (processed % progressInterval == 0 || processed == files.Count)
+                                    Program.LogProgress("整理檔案清單", processed, "已整理：");
+
+                                if ((processed & 4095) == 0 && token.IsCancellationRequested)
+                                    break;
+                            }
+
+                            if (token.IsCancellationRequested || preparedFiles.Count != files.Count)
+                            {
+                                preparedFiles = null;
+                                pckReader.Close();
+                                openSucceeded = false;
+                            }
+                            else
+                            {
+                                listPrepared = true;
+                            }
+                        }
+                        catch
+                        {
+                            preparedFiles = null;
+                            pckReader.Close();
+                            openSucceeded = false;
+                            throw;
+                        }
+                    }
+                    else if (openSucceeded)
+                    {
+                        // The user cancelled after parsing completed but before the
+                        // visible-file index could be prepared.
+                        pckReader.Close();
+                        openSucceeded = false;
+                    }
+
+                    load_canceled = token.IsCancellationRequested;
+                }, this);
+
+                if (IsDisposed)
                     return;
 
-                GUIConfig.Instance.Save();
-                UpdateRecentList(path, true);
+                if (openSucceeded && listPrepared && !load_canceled && preparedFiles != null)
+                {
+                    var enc_text = GetEncryptionStatusString();
+                    Text = $"\"{Utils.GetShortPath(pckReader.PackPath, 50)}\" 封裝版本：{pckReader.PCK_Version.Pack}. Godot 版本：{pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}{enc_text}";
+
+                    searchText.Text = string.Empty;
+                    extractToolStripMenuItem.Enabled = true;
+                    GUIConfig.Instance.Save();
+                    UpdateRecentList(path, false, pckReader.IsEncrypted);
+                    virtualSortColumn = -1;
+                    virtualSortAscending = true;
+                    visibleFiles = preparedFiles;
+                    TotalOpenedSize = preparedTotalSize;
+                    ApplyVisibleFilesToGrid();
+                    UpdateStatuStrip();
+                    RefreshEnhancedPackSummary();
+                    RefreshEnhancedPackInfo();
+                }
+                else
+                {
+                    if (!enc_dialog_canceled && !load_canceled)
+                    {
+                        GUIConfig.Instance.Save();
+                        UpdateRecentList(path, true);
+                    }
+
+                    UpdateStatuStrip();
+                    RefreshEnhancedPackSummary();
+                    RefreshEnhancedPackInfo();
+                }
             }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                if (!IsDisposed)
+                    Program.ShowMessage(ex, MessageType.Error);
+            }
+            finally
+            {
+                isOpeningFile = false;
+            }
+        }
+
+        private void PrepareExplorerViewForLoading()
+        {
+            extractToolStripMenuItem.Enabled = false;
+            Text = FormBaseTitle;
+            TotalOpenedSize = 0;
+            virtualSortColumn = -1;
+            virtualSortAscending = true;
+            visibleFiles = new List<PCKReaderFile>();
+
+            dataGridView1.RowCount = 0;
+            dataGridView1.ClearSelection();
+            dataGridView1.Columns["encrypted"]!.Visible = false;
+            dataGridView1.Columns["removal"]!.Visible = false;
+            tssl_selected_size.Text = string.Empty;
+            tssl_version_and_stats.Text = "正在載入 PCK 封包…";
+
+            ClearEnhancedPreviewImage();
+            ClearEnhancedPreviewEncryptionKey();
+            _enhancedTextPreview?.Clear();
+            _enhancedTextPreview?.Hide();
+            _enhancedHexPreview?.Clear();
+            _enhancedFileInfoList?.Items.Clear();
+            _enhancedPackInfoList?.Items.Clear();
+            if (_enhancedPackSummary != null)
+            {
+                _enhancedPackSummary.Text = "正在載入 PCK 封包…";
+                toolTip1.SetToolTip(_enhancedPackSummary, string.Empty);
+            }
+            ShowEnhancedPreviewPlaceholder("正在背景讀取 PCK 索引…", false);
         }
 
         public void CloseFile()
@@ -349,41 +476,216 @@ namespace GodotPCKExplorer.UI
 
             Text = FormBaseTitle;
             TotalOpenedSize = 0;
+            virtualSortColumn = -1;
+            virtualSortAscending = true;
 
             UpdateListOfPCKContent();
             UpdateStatuStrip();
+            RefreshEnhancedPackSummary();
+            RefreshEnhancedPackInfo();
         }
 
-        public void UpdateListOfPCKContent()
+        public void UpdateListOfPCKContent(bool recalculateTotalSize = false)
         {
-            dataGridView1.Rows.Clear();
-            dataGridView1.Columns["encrypted"]!.Visible = pckReader.IsEncryptedFiles;
-            dataGridView1.Columns["removal"]!.Visible = pckReader.IsRemovalFiles;
-
-            if (pckReader.IsOpened)
+            if (!pckReader.IsOpened)
             {
-                List<DataGridViewRow> tmp_rows = [];
+                visibleFiles = new List<PCKReaderFile>();
+                if (recalculateTotalSize)
+                    TotalOpenedSize = 0;
+                ApplyVisibleFilesToGrid();
+                return;
+            }
 
-                foreach (var f in pckReader.Files)
+            string filter = searchText.Text;
+            bool hasFilter = !string.IsNullOrWhiteSpace(filter);
+            bool matchCase = GUIConfig.Instance.MainFormMatchCaseFilter;
+            int fileCount = pckReader.Files.Count;
+            List<PCKReaderFile>? filteredFiles = null;
+            long filteredTotalSize = recalculateTotalSize ? 0 : TotalOpenedSize;
+            bool completed = true;
+
+            void BuildFilteredFiles(CancellationToken token)
+            {
+                Regex? filterRegex = null;
+                if (hasFilter)
                 {
-                    if (string.IsNullOrWhiteSpace(searchText.Text) ||
-                        (!string.IsNullOrWhiteSpace(searchText.Text) && Utils.IsMatchWildCard(f.Key, searchText.Text, GUIConfig.Instance.MainFormMatchCaseFilter)))
-                    {
-                        var tmpRow = new DataGridViewRow();
-                        tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = f.Value.FilePath });
-                        tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = f.Value.Offset, Tag = PCKUtils.ByteArrayToHexString(f.Value.MD5, "") });
-                        tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = Utils.SizeSuffix(f.Value.Size), Tag = f.Value.Size });
-                        tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = f.Value.IsEncrypted ? "*" : string.Empty, Tag = f.Value.IsEncrypted });
-                        tmpRow.Cells.Add(new DataGridViewTextBoxCell() { Value = f.Value.IsRemoval ? "*" : string.Empty, Tag = f.Value.IsRemoval });
+                    // Build the wildcard expression once, not once per PCK entry.
+                    // The application uses InvariantCulture, matching the previous
+                    // lower-case comparison behavior when Match Case is disabled.
+                    string pattern = Utils.WildCardToRegular(matchCase ? filter : filter.ToLowerInvariant());
+                    filterRegex = new Regex(pattern, matchCase ? RegexOptions.None : RegexOptions.CultureInvariant);
+                }
 
-                        tmp_rows.Add(tmpRow);
+                int initialCapacity = hasFilter ? Math.Min(fileCount, 4096) : fileCount;
+                var result = new List<PCKReaderFile>(initialCapacity);
+                int progressInterval = Math.Max(4096, fileCount / 100);
+                int processed = 0;
+                long totalSize = 0;
+
+                foreach (var entry in pckReader.Files)
+                {
+                    if (recalculateTotalSize)
+                        totalSize += entry.Value.Size;
+
+                    if (!hasFilter || filterRegex!.IsMatch(matchCase ? entry.Key : entry.Key.ToLowerInvariant()))
+                        result.Add(entry.Value);
+
+                    processed++;
+                    if (processed % progressInterval == 0 || processed == fileCount)
+                        Program.LogProgress("整理檔案清單", processed, "已處理：");
+
+                    if ((processed & 4095) == 0 && token.IsCancellationRequested)
+                    {
+                        completed = false;
+                        return;
                     }
                 }
 
-                dataGridView1.Rows.AddRange([.. tmp_rows]);
+                if (token.IsCancellationRequested)
+                {
+                    completed = false;
+                    return;
+                }
+
+                SortVirtualFileList(result);
+                if (token.IsCancellationRequested)
+                {
+                    completed = false;
+                    return;
+                }
+                filteredFiles = result;
+                if (recalculateTotalSize)
+                    filteredTotalSize = totalSize;
+            }
+
+            // Large searches and list rebuilds must not block the WinForms message loop.
+            if (fileCount >= 50_000 && IsHandleCreated && !IsDisposed)
+                Program.DoTaskWithProgressBar(BuildFilteredFiles, this);
+            else
+                BuildFilteredFiles(CancellationToken.None);
+
+            // A cancelled filter keeps the previously displayed list intact.
+            if (!completed || filteredFiles == null)
+                return;
+
+            visibleFiles = filteredFiles;
+            if (recalculateTotalSize)
+                TotalOpenedSize = filteredTotalSize;
+            ApplyVisibleFilesToGrid();
+        }
+
+        private void ApplyVisibleFilesToGrid()
+        {
+            dataGridView1.SuspendLayout();
+            try
+            {
+                dataGridView1.Columns["encrypted"]!.Visible = pckReader.IsEncryptedFiles;
+                dataGridView1.Columns["removal"]!.Visible = pckReader.IsRemovalFiles;
+                dataGridView1.RowCount = visibleFiles.Count;
+                dataGridView1.ClearSelection();
+                dataGridView1.Invalidate();
+            }
+            finally
+            {
+                dataGridView1.ResumeLayout();
             }
 
             extractFilteredToolStripMenuItem.Enabled = !string.IsNullOrWhiteSpace(searchText.Text);
+        }
+
+        private void dataGridView1_CellValueNeeded(object? sender, DataGridViewCellValueEventArgs e)
+        {
+            PCKReaderFile? file = GetVisibleFileAtRow(e.RowIndex);
+            if (file == null || e.ColumnIndex < 0 || e.ColumnIndex >= dataGridView1.Columns.Count)
+                return;
+
+            string columnName = dataGridView1.Columns[e.ColumnIndex].Name;
+            e.Value = columnName switch
+            {
+                "path" => file.FilePath,
+                "offset" => file.Offset,
+                "size" => Utils.SizeSuffix(file.Size),
+                "encrypted" => file.IsEncrypted ? "*" : string.Empty,
+                "removal" => file.IsRemoval ? "*" : string.Empty,
+                _ => null
+            };
+        }
+
+        internal PCKReaderFile? GetVisibleFileAtRow(int rowIndex)
+        {
+            return rowIndex >= 0 && rowIndex < visibleFiles.Count ? visibleFiles[rowIndex] : null;
+        }
+
+        private void CopyVirtualFileValue(Func<PCKReaderFile, string> selector)
+        {
+            if (cms_table_row.Tag is int rowIndex && GetVisibleFileAtRow(rowIndex) is PCKReaderFile file)
+                Clipboard.SetText(selector(file));
+        }
+
+        private void dataGridView1_ColumnHeaderMouseClick(object? sender, DataGridViewCellMouseEventArgs e)
+        {
+            if (e.ColumnIndex < 0 || e.ColumnIndex >= dataGridView1.Columns.Count || visibleFiles.Count < 2)
+                return;
+
+            if (virtualSortColumn == e.ColumnIndex)
+                virtualSortAscending = !virtualSortAscending;
+            else
+            {
+                virtualSortColumn = e.ColumnIndex;
+                virtualSortAscending = true;
+            }
+
+            if (visibleFiles.Count >= 50_000)
+            {
+                var sortedFiles = new List<PCKReaderFile>(visibleFiles);
+                bool sortCompleted = false;
+                Program.DoTaskWithProgressBar(token =>
+                {
+                    if (token.IsCancellationRequested)
+                        return;
+                    Program.LogProgress("排序檔案清單", PCKUtils.UnknownProgressStatus);
+                    SortVirtualFileList(sortedFiles);
+                    sortCompleted = !token.IsCancellationRequested;
+                }, this);
+
+                if (!sortCompleted)
+                    return;
+                visibleFiles = sortedFiles;
+            }
+            else
+            {
+                ApplyVirtualSort();
+            }
+
+            dataGridView1.ClearSelection();
+            dataGridView1.Invalidate();
+            UpdateStatuStrip();
+        }
+
+        private void ApplyVirtualSort()
+        {
+            SortVirtualFileList(visibleFiles);
+        }
+
+        private void SortVirtualFileList(List<PCKReaderFile> files)
+        {
+            if (virtualSortColumn < 0 || files.Count < 2)
+                return;
+
+            Comparison<PCKReaderFile> comparison = virtualSortColumn switch
+            {
+                0 => (left, right) => StringComparer.CurrentCulture.Compare(left.FilePath, right.FilePath),
+                1 => (left, right) => left.Offset.CompareTo(right.Offset),
+                2 => (left, right) => left.Size.CompareTo(right.Size),
+                3 => (left, right) => left.IsEncrypted.CompareTo(right.IsEncrypted),
+                4 => (left, right) => left.IsRemoval.CompareTo(right.IsRemoval),
+                _ => (left, right) => 0
+            };
+
+            if (virtualSortAscending)
+                files.Sort(comparison);
+            else
+                files.Sort((left, right) => comparison(right, left));
         }
 
         void UpdateStatuStrip()
@@ -392,9 +694,10 @@ namespace GodotPCKExplorer.UI
             {
                 long size = 0;
 
-                foreach (DataGridViewRow f in dataGridView1.SelectedRows)
+                foreach (DataGridViewRow row in dataGridView1.SelectedRows)
                 {
-                    size += (long)(f.Cells[2].Tag ?? throw new NullReferenceException("Tag"));
+                    if (GetVisibleFileAtRow(row.Index) is PCKReaderFile file)
+                        size += file.Size;
                 }
 
                 var enc_text = GetEncryptionStatusString();
@@ -443,11 +746,14 @@ namespace GodotPCKExplorer.UI
             var res = fbd_extract_folder.ShowDialog(this);
             if (res == DialogResult.OK)
             {
-                var selectedRows = new List<string>();
-                foreach (DataGridViewRow i in dataGridView1.SelectedRows)
-                    selectedRows.Add((string)(i.Cells[0].Value ?? throw new NullReferenceException("Value")));
+                var selectedPaths = dataGridView1.SelectedRows
+                    .Cast<DataGridViewRow>()
+                    .Select(row => GetVisibleFileAtRow(row.Index)?.FilePath)
+                    .Where(filePath => filePath != null)
+                    .Cast<string>()
+                    .ToArray();
 
-                ExtractFilesFromPCK(selectedRows);
+                ExtractFilesFromPCK(selectedPaths);
             }
         }
 
@@ -456,7 +762,7 @@ namespace GodotPCKExplorer.UI
             var res = fbd_extract_folder.ShowDialog(this);
             if (res == DialogResult.OK)
             {
-                ExtractFilesFromPCK(pckReader.Files.Select((f) => f.Key));
+                ExtractFilesFromPCK(pckReader.Files.Keys.ToArray());
             }
         }
 
@@ -465,11 +771,7 @@ namespace GodotPCKExplorer.UI
             var res = fbd_extract_folder.ShowDialog(this);
             if (res == DialogResult.OK)
             {
-                var filteredRows = new List<string>();
-                foreach (DataGridViewRow i in dataGridView1.Rows)
-                    filteredRows.Add((string)(i.Cells[0].Value ?? throw new NullReferenceException("Value")));
-
-                ExtractFilesFromPCK(filteredRows);
+                ExtractFilesFromPCK(visibleFiles.Select(file => file.FilePath).ToArray());
             }
         }
 
@@ -527,19 +829,6 @@ namespace GodotPCKExplorer.UI
             CloseFile();
         }
 
-        private void dataGridView1_SortCompare(object? sender, DataGridViewSortCompareEventArgs e)
-        {
-            if (e.Column.Index != 2)
-            {
-                e.Handled = false;
-                return;
-            }
-
-            e.SortResult = ((long)(dataGridView1.Rows[e.RowIndex1].Cells[2].Tag ?? throw new NullReferenceException("Tag")))
-                .CompareTo((long)(dataGridView1.Rows[e.RowIndex2].Cells[2].Tag ?? throw new NullReferenceException("Tag")));
-            e.Handled = true;
-        }
-
         private void Form1_FormClosing(object? sender, FormClosingEventArgs e)
         {
             CloseFile();
@@ -565,41 +854,50 @@ namespace GodotPCKExplorer.UI
             UpdateShowConsole();
         }
 
+        private static bool IsPckDropCandidate(string path)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (stream.Length < sizeof(int))
+                    return false;
+
+                Span<byte> marker = stackalloc byte[sizeof(int)];
+                stream.ReadExactly(marker);
+                if (BitConverter.ToInt32(marker) == PCKUtils.PCK_MAGIC)
+                    return true;
+
+                string extension = Path.GetExtension(path);
+                if ((extension.Equals(".apk", StringComparison.OrdinalIgnoreCase) ||
+                     extension.Equals(".aab", StringComparison.OrdinalIgnoreCase)) &&
+                    marker[0] == (byte)'P' && marker[1] == (byte)'K')
+                    return true;
+
+                stream.Seek(-sizeof(int), SeekOrigin.End);
+                stream.ReadExactly(marker);
+                return BitConverter.ToInt32(marker) == PCKUtils.PCK_MAGIC;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private void Form1_DragEnter(object? sender, DragEventArgs e)
         {
-            if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+            if (e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop))
             {
-                string[]? files = (string[]?)e.Data.GetData(DataFormats.FileDrop);
-                if (files != null && files.Length == 1)
-                {
-                    using var pck = new PCKReader();
+                e.Effect = DragDropEffects.None;
+                return;
+            }
 
-                    if (File.Exists(files[0]))
-                    {
-                        var old_enabled = Program.IsMessageBoxesEnabled();
-                        Program.DisableMessageBoxes();
-
-                        try
-                        {
-                            if (pck.OpenFile(files[0], false, logFileNamesProgress: false))
-                            {
-                                e.Effect = DragDropEffects.Copy;
-                                return;
-                            }
-
-                            if (pck.IsEncrypted)
-                            {
-                                e.Effect = DragDropEffects.Link;
-                                return;
-                            }
-                        }
-                        finally
-                        {
-                            if (old_enabled)
-                                Program.EnableMessageBoxes();
-                        }
-                    }
-                }
+            string[]? files = (string[]?)e.Data.GetData(DataFormats.FileDrop);
+            if (files is { Length: 1 } && File.Exists(files[0]) && IsPckDropCandidate(files[0]))
+            {
+                // DragEnter can fire repeatedly while the pointer crosses child controls.
+                // Only inspect a few marker bytes here; full parsing happens on DragDrop.
+                e.Effect = DragDropEffects.Copy;
+                return;
             }
 
             e.Effect = DragDropEffects.None;
@@ -648,19 +946,8 @@ namespace GodotPCKExplorer.UI
         {
             if (ofd_rip_select_pck.ShowDialog(this) == DialogResult.OK)
             {
-                using (var pck = new PCKReader())
-                {
-                    if (!pck.OpenFile(ofd_rip_select_pck.FileName, logFileNamesProgress: false))
-                    {
-                        return;
-                    }
-                    else if (!pck.PCK_Embedded)
-                    {
-                        Program.ShowMessage("所選檔案必須包含內嵌的 .pck 檔案", "錯誤", MessageType.Error);
-                        return;
-                    }
-                }
-
+                // PCKActions.Rip validates the embedded-PCK header in the background.
+                // Avoid parsing the complete index here and then parsing the file again.
                 if (sfd_rip_save_pack.ShowDialog(this) == DialogResult.OK)
                 {
                     Program.DoTaskWithProgressBar((t) => PCKActions.Rip(ofd_rip_select_pck.FileName, sfd_rip_save_pack.FileName, cancellationToken: t),
@@ -673,19 +960,8 @@ namespace GodotPCKExplorer.UI
         {
             if (ofd_split_exe_open.ShowDialog(this) == DialogResult.OK)
             {
-                using (var pck = new PCKReader())
-                {
-                    if (!pck.OpenFile(ofd_split_exe_open.FileName, logFileNamesProgress: false))
-                    {
-                        return;
-                    }
-                    else if (!pck.PCK_Embedded)
-                    {
-                        Program.ShowMessage("所選檔案必須包含內嵌的 .pck 檔案", "錯誤", MessageType.Error);
-                        return;
-                    }
-                }
-
+                // PCKActions.Split performs the embedded-PCK validation in its worker.
+                // Do not open and parse the same index synchronously before starting it.
                 sfd_split_new_file.Filter = $"原始檔案副檔名|*{Path.GetExtension(ofd_split_exe_open.FileName)}|所有檔案|*.*";
                 if (sfd_split_new_file.ShowDialog(this) == DialogResult.OK)
                 {
@@ -699,14 +975,8 @@ namespace GodotPCKExplorer.UI
         {
             if (ofd_merge_pck.ShowDialog(this) == DialogResult.OK)
             {
-                using (var pck = new PCKReader())
-                {
-                    if (!pck.OpenFile(ofd_merge_pck.FileName, logFileNamesProgress: false))
-                    {
-                        return;
-                    }
-                }
-
+                // PCKActions.Merge validates the source PCK in its worker; a separate
+                // synchronous preflight would read the same header/index twice.
                 if (ofd_merge_target.ShowDialog(this) == DialogResult.OK)
                 {
                     Program.DoTaskWithProgressBar((t) => PCKActions.Merge(ofd_merge_pck.FileName, ofd_merge_target.FileName, cancellationToken: t), this);
@@ -770,7 +1040,7 @@ namespace GodotPCKExplorer.UI
             if (ofd_change_version.ShowDialog(this) == DialogResult.OK)
             {
                 var cv = new ChangePCKVersion();
-                cv.ShowAndOpenFile(ofd_change_version.FileName);
+                cv.ShowAndOpenFile(ofd_change_version.FileName, this);
                 cv.Dispose();
             }
         }

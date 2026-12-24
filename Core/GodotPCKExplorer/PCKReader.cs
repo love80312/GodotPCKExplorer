@@ -293,6 +293,7 @@ namespace GodotPCKExplorer
             }
 
             bool openSucceeded = false;
+            MemoryStream? encryptedIndexMemory = null;
             try
             {
                 PCKActions.progress?.LogProgress(op, $"正在開啟：{file_path}");
@@ -491,7 +492,7 @@ namespace GodotPCKExplorer
                 if (IsEncryptedIndex)
                 {
                     // Index should be read as a single buffer here
-                    var mem = new MemoryStream();
+                    var mem = encryptedIndexMemory = new MemoryStream();
                     using (var reader = new PCKEncryptedFileReader(fileReader, encryption_key ?? throw new NullReferenceException(nameof(encryption_key))))
                     {
                         if (reader.TotalFileSize > PCK_EndPosition - reader.StartPosition)
@@ -499,30 +500,46 @@ namespace GodotPCKExplorer
                         if (reader.DataSize > int.MaxValue)
                             throw new InvalidDataException("解密後的 PCK 索引過大，無法載入記憶體。");
 
+                        long decodedIndexBytes = 0;
+                        long decodedIndexProgressInterval = Math.Max(1L, reader.DataSize / 100L);
                         foreach (var chunk in reader.ReadDencryptedBlocks())
                         {
                             mem.Write(chunk.Span);
+                            decodedIndexBytes += chunk.Length;
+                            if (decodedIndexBytes >= reader.DataSize || decodedIndexBytes % decodedIndexProgressInterval < chunk.Length)
+                            {
+                                int progressPercent = 10 + (int)Math.Min(10L, decodedIndexBytes * 10L / Math.Max(1L, reader.DataSize));
+                                PCKActions.progress?.LogProgress(op, progressPercent);
+                            }
 
                             if (cancellationToken?.IsCancellationRequested ?? false)
-                            {
-                                if (disableExceptions)
-                                {
-                                    PCKActions.progress?.LogProgress(op, "作業已取消。");
-                                    return false;
-                                }
-                                else
-                                {
-                                    throw new OperationCanceledException();
-                                }
-                            }
+                                throw new OperationCanceledException();
                         }
 
-                        // Test MD5 of decoded data
+                        // Verify the decoded index incrementally so a very large encrypted
+                        // directory remains cancellable while its MD5 is calculated.
                         mem.Position = 0;
                         byte[] dec_md5;
                         using (var md5_crypto = MD5.Create())
                         {
-                            dec_md5 = md5_crypto.ComputeHash(mem);
+                            byte[] hashBuffer = new byte[PCKUtils.BUFFER_MAX_SIZE];
+                            long hashedBytes = 0;
+                            long hashProgressInterval = Math.Max(1L, reader.DataSize / 20L);
+                            int read;
+                            while ((read = mem.Read(hashBuffer, 0, hashBuffer.Length)) > 0)
+                            {
+                                md5_crypto.TransformBlock(hashBuffer, 0, read, null, 0);
+                                hashedBytes += read;
+                                if (hashedBytes >= reader.DataSize || hashedBytes % hashProgressInterval < read)
+                                {
+                                    int progressPercent = 20 + (int)Math.Min(5L, hashedBytes * 5L / Math.Max(1L, reader.DataSize));
+                                    PCKActions.progress?.LogProgress(op, progressPercent);
+                                }
+                                if (cancellationToken?.IsCancellationRequested ?? false)
+                                    throw new OperationCanceledException();
+                            }
+                            md5_crypto.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                            dec_md5 = md5_crypto.Hash ?? throw new CryptographicException("無法計算解密索引的 MD5。");
                         }
 
                         if (!reader.MD5.SequenceEqual(dec_md5))
@@ -542,7 +559,14 @@ namespace GodotPCKExplorer
                     tmp_reader = new BinaryReader(mem);
                 }
 
-                List<PCKReaderFile> tmp_files = new List<PCKReaderFile>();
+                // Pre-size the temporary index list once. This avoids repeated backing-array
+                // growth for packs containing very large file counts.
+                List<PCKReaderFile> tmp_files = new List<PCKReaderFile>(PCK_FileCount);
+                bool containsEncryptedFiles = false;
+                bool containsRemovalFiles = false;
+                int progressInterval = Math.Max(1, PCK_FileCount / 100);
+                int parseProgressStart = IsEncryptedIndex ? 25 : 0;
+                int parseProgressRange = IsEncryptedIndex ? 65 : 85;
                 for (int i = 0; i < PCK_FileCount; i++)
                 {
                     int path_size = tmp_reader.ReadInt32();
@@ -605,10 +629,7 @@ namespace GodotPCKExplorer
                     }
 
                     if (logFileNamesProgress)
-                    {
                         PCKActions.progress?.LogProgress(op, $"{path}\n大小：{size}，旗標：{flags}");
-                        PCKActions.progress?.LogProgress(op, (int)(((double)i / PCK_FileCount) * 100));
-                    }
 
                     if (PCK_IsSparseBundle && resolvedBundleSource == null)
                         throw new InvalidDataException("此 Sparse Bundle 需要外部資產來源；請從原始資料夾、APK 或 AAB 開啟。");
@@ -616,6 +637,8 @@ namespace GodotPCKExplorer
                     var pckFile = new PCKReaderFile(
                         fileReader, path, ofs, pos_of_ofs, size, md5, flags, PCK_Version,
                         PCK_IsSparseBundle ? resolvedBundleSource : null, PCK_Salt);
+                    containsEncryptedFiles |= pckFile.IsEncrypted;
+                    containsRemovalFiles |= pckFile.IsRemoval;
                     if (PCK_IsSparseBundle ? !pckFile.IsRemoval : size > 0)
                     {
                         // Sparse bundles store every live file externally, including
@@ -634,6 +657,16 @@ namespace GodotPCKExplorer
                     }
                     tmp_files.Add(pckFile);
 
+                    // Report progress after the current entry and its referenced data
+                    // have passed validation. This remains enabled when verbose path
+                    // logging is disabled by the UI.
+                    if ((i + 1) % progressInterval == 0 || i == PCK_FileCount - 1)
+                    {
+                        int progressPercent = parseProgressStart +
+                            (int)(((long)(i + 1) * parseProgressRange) / Math.Max(1, PCK_FileCount));
+                        PCKActions.progress?.LogProgress(op, progressPercent);
+                    }
+
                     if (cancellationToken?.IsCancellationRequested ?? false)
                     {
                         if (disableExceptions)
@@ -646,10 +679,30 @@ namespace GodotPCKExplorer
                     }
                 }
 
-                // PCK indexes can contain duplicate paths. Keep every resulting key unique,
-                // including collisions with files already named "duplicate_N" in the package.
+                // Most PCKs contain no duplicate paths. Build only one set for the
+                // common case and allocate the per-path counter dictionary only when
+                // a duplicate actually exists. Keep cancellation active during these
+                // potentially large post-parse passes as well.
+                var reservedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                reservedPaths.EnsureCapacity(tmp_files.Count);
+                int maintenanceInterval = Math.Max(1, tmp_files.Count / 100);
+                for (int i = 0; i < tmp_files.Count; i++)
                 {
-                    var reservedPaths = new HashSet<string>(tmp_files.Select(f => f.FilePath), StringComparer.OrdinalIgnoreCase);
+                    reservedPaths.Add(tmp_files[i].FilePath);
+                    if ((i + 1) % maintenanceInterval == 0 || i == tmp_files.Count - 1)
+                    {
+                        int progressPercent = 85 + (int)(((long)(i + 1) * 5) / Math.Max(1, tmp_files.Count));
+                        PCKActions.progress?.LogProgress(op, progressPercent);
+                    }
+                    if (cancellationToken?.IsCancellationRequested ?? false)
+                        throw new OperationCanceledException();
+                }
+
+                if (reservedPaths.Count != tmp_files.Count)
+                {
+                    // Keep every resulting key unique, including collisions with files
+                    // already named "duplicate_N" in the package. Preserve the existing
+                    // reverse-order naming behavior for duplicate entries.
                     var duplicateCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                     for (int i = tmp_files.Count - 1; i >= 0; i--)
                     {
@@ -657,30 +710,55 @@ namespace GodotPCKExplorer
                         if (!duplicateCounts.TryGetValue(originalPath, out int count))
                         {
                             duplicateCounts.Add(originalPath, 1);
-                            continue;
                         }
-
-                        string extension = Path.GetExtension(originalPath);
-                        string stem = originalPath.Substring(0, originalPath.Length - extension.Length);
-                        string candidate;
-                        do
+                        else
                         {
-                            candidate = $"{stem}.duplicate_{count++}{extension}";
+                            string extension = Path.GetExtension(originalPath);
+                            string stem = originalPath.Substring(0, originalPath.Length - extension.Length);
+                            string candidate;
+                            do
+                            {
+                                candidate = $"{stem}.duplicate_{count++}{extension}";
+                            }
+                            while (reservedPaths.Contains(candidate));
+
+                            duplicateCounts[originalPath] = count;
+                            reservedPaths.Add(candidate);
+                            tmp_files[i].FilePath = candidate;
+                            if (logFileNamesProgress)
+                                PCKActions.progress?.LogProgress(op, $"發現重複檔案，將重新命名：「{originalPath}」→「{candidate}」");
                         }
-                        while (reservedPaths.Contains(candidate));
 
-                        duplicateCounts[originalPath] = count;
-                        reservedPaths.Add(candidate);
-                        tmp_files[i].FilePath = candidate;
-                        if (logFileNamesProgress)
-                            PCKActions.progress?.LogProgress(op, $"發現重複檔案，將重新命名：「{originalPath}」→「{candidate}」");
+                        if ((tmp_files.Count - i) % maintenanceInterval == 0 || i == 0)
+                        {
+                            int progressPercent = 90 + (int)(((long)(tmp_files.Count - i) * 5) / Math.Max(1, tmp_files.Count));
+                            PCKActions.progress?.LogProgress(op, progressPercent);
+                        }
+                        if (cancellationToken?.IsCancellationRequested ?? false)
+                            throw new OperationCanceledException();
                     }
+                }
 
-                    foreach (PCKReaderFile file in tmp_files)
+                // The path set is no longer needed after duplicate resolution. Release
+                // its large backing arrays before allocating the final dictionary so
+                // peak memory stays lower for packs with hundreds of thousands of files.
+                reservedPaths.Clear();
+                reservedPaths.TrimExcess();
+
+                Files.EnsureCapacity(tmp_files.Count);
+                for (int i = 0; i < tmp_files.Count; i++)
+                {
+                    PCKReaderFile file = tmp_files[i];
+                    if (!Files.TryAdd(file.FilePath, file))
+                        throw new InvalidDataException($"無法為重複的 PCK 路徑指派唯一檔名：{file.FilePath}");
+
+                    if ((i + 1) % maintenanceInterval == 0 || i == tmp_files.Count - 1)
                     {
-                        if (!Files.TryAdd(file.FilePath, file))
-                            throw new InvalidDataException($"無法為重複的 PCK 路徑指派唯一檔名：{file.FilePath}");
+                        int progressPercent = 95 + (int)(((long)(i + 1) * 5) / Math.Max(1, tmp_files.Count));
+                        PCKActions.progress?.LogProgress(op, progressPercent);
                     }
+                    if (cancellationToken?.IsCancellationRequested ?? false)
+                        throw new OperationCanceledException();
                 }
 
                 if (IsEncryptedIndex)
@@ -694,10 +772,19 @@ namespace GodotPCKExplorer
                 PackPath = file_path;
                 binReader = fileReader;
                 bundleSource = resolvedBundleSource;
-                PCK_ContainsEncryptedFiles = Files.Any((f) => f.Value.IsEncrypted);
-                PCK_ContainsRemovalFiles = Files.Any((f) => f.Value.IsRemoval);
+                PCK_ContainsEncryptedFiles = containsEncryptedFiles;
+                PCK_ContainsRemovalFiles = containsRemovalFiles;
                 openSucceeded = true;
                 return true;
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancellation is an expected user action, not a malformed PCK error.
+                binReader = null;
+                ownsReader = false;
+                Close();
+                PCKActions.progress?.LogProgress(op, "作業已取消。");
+                return false;
             }
             catch (Exception ex)
             {
@@ -713,6 +800,7 @@ namespace GodotPCKExplorer
             }
             finally
             {
+                encryptedIndexMemory?.Dispose();
                 if (!openSucceeded && ownsResolvedBundleSource)
                     resolvedBundleSource?.Dispose();
             }
@@ -1463,6 +1551,43 @@ namespace GodotPCKExplorer
             if (bundleSource == null)
                 throw new InvalidOperationException("此檔案沒有 Sparse Bundle 外部資產來源。");
             return bundleSource.OpenRead(sparseAssetVirtualPath, bundleSalt);
+        }
+
+        /// <summary>
+        /// Reads only the requested prefix of an unencrypted entry. Sparse Bundle
+        /// ZIP assets are streamed directly so a Hex preview does not copy the
+        /// entire external asset to a temporary file.
+        /// </summary>
+        public byte[] ReadPrefix(int maxBytes)
+        {
+            if (maxBytes < 0)
+                throw new ArgumentOutOfRangeException(nameof(maxBytes));
+            if (IsEncrypted)
+                throw new InvalidOperationException("加密檔案必須先解密才能讀取內容前綴。");
+            if (IsRemoval || maxBytes == 0 || Size <= 0)
+                return Array.Empty<byte>();
+
+            int count = (int)Math.Min((long)maxBytes, ActualSize);
+            if (count <= 0)
+                return Array.Empty<byte>();
+
+            if (IsSparseBundle)
+                return (bundleSource ?? throw new InvalidOperationException("此檔案沒有 Sparse Bundle 外部資產來源。"))
+                    .ReadAssetPrefix(sparseAssetVirtualPath, bundleSalt, count);
+
+            Stream stream = StreamReader.BaseStream;
+            long originalPosition = stream.Position;
+            try
+            {
+                stream.Seek(Offset, SeekOrigin.Begin);
+                byte[] buffer = new byte[count];
+                PCKUtils.ReadExactly(stream, buffer, 0, count);
+                return buffer;
+            }
+            finally
+            {
+                stream.Seek(originalPosition, SeekOrigin.Begin);
+            }
         }
 
         public IEnumerable<ReadOnlyMemory<byte>> ReadMemoryBlocks()

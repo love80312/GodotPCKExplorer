@@ -20,15 +20,11 @@ namespace GodotPCKExplorer.UI
         private const int HexPreviewLength = 4096;
 
         private bool _enhancedUiInitialized;
-        private bool _enhancedTreeRefreshPending;
         private bool _enhancedPreviewRefreshPending;
-        private bool _enhancedTreeSelectionChanging;
         private byte[]? _enhancedPreviewEncryptionKey;
         private string? _enhancedPreviewEncryptionKeyPackPath;
 
         private SplitContainer? _enhancedMainSplit;
-        private SplitContainer? _enhancedRightSplit;
-        private TreeView? _enhancedFileTree;
         private Label? _enhancedPackSummary;
         private TabControl? _enhancedPreviewTabs;
         private TabPage? _enhancedPreviewTab;
@@ -41,20 +37,6 @@ namespace GodotPCKExplorer.UI
         private Label? _enhancedPreviewPlaceholder;
         private ListView? _enhancedFileInfoList;
         private ListView? _enhancedPackInfoList;
-        private readonly Dictionary<string, TreeNode> _enhancedFileNodesByPath = new(StringComparer.OrdinalIgnoreCase);
-
-        private sealed class EnhancedTreeNodeInfo
-        {
-            public string Path { get; }
-            public bool IsDirectory { get; }
-
-            public EnhancedTreeNodeInfo(string path, bool isDirectory)
-            {
-                Path = path;
-                IsDirectory = isDirectory;
-            }
-        }
-
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
@@ -75,40 +57,11 @@ namespace GodotPCKExplorer.UI
             {
                 Name = "enhancedMainSplit",
                 Dock = DockStyle.Fill,
-                Orientation = Orientation.Vertical,
+                Orientation = Orientation.Horizontal,
                 BorderStyle = BorderStyle.FixedSingle,
                 SplitterWidth = 5,
                 TabStop = false
             };
-
-            var leftPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0) };
-            var leftHeader = new Label
-            {
-                Text = "封包檔案樹",
-                Dock = DockStyle.Top,
-                Height = 30,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(8, 0, 0, 0),
-                Font = new Font(Font, FontStyle.Bold),
-                BackColor = SystemColors.Control
-            };
-
-            _enhancedFileTree = new TreeView
-            {
-                Name = "enhancedFileTree",
-                Dock = DockStyle.Fill,
-                HideSelection = false,
-                FullRowSelect = true,
-                ShowNodeToolTips = true,
-                BorderStyle = BorderStyle.FixedSingle,
-                Sorted = true,
-                Indent = 18
-            };
-            _enhancedFileTree.AfterSelect += EnhancedFileTree_AfterSelect;
-
-            leftPanel.Controls.Add(_enhancedFileTree);
-            leftPanel.Controls.Add(leftHeader);
-            _enhancedMainSplit.Panel1.Controls.Add(leftPanel);
 
             var rightHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0) };
             _enhancedPackSummary = new Label
@@ -123,37 +76,18 @@ namespace GodotPCKExplorer.UI
                 BackColor = SystemColors.Control
             };
 
-            _enhancedRightSplit = new SplitContainer
-            {
-                Name = "enhancedRightSplit",
-                Dock = DockStyle.Fill,
-                Orientation = Orientation.Horizontal,
-                BorderStyle = BorderStyle.FixedSingle,
-                SplitterWidth = 5,
-                TabStop = false
-            };
-
             dataGridView1.Dock = DockStyle.Fill;
-            dataGridView1.Anchor = AnchorStyles.None;
             dataGridView1.SelectionChanged += EnhancedDataGridView_SelectionChanged;
-            dataGridView1.RowsAdded += (_, _) => ScheduleEnhancedTreeRefresh();
-            dataGridView1.RowsRemoved += (_, _) => ScheduleEnhancedTreeRefresh();
-            openFileToolStripMenuItem.Click += (_, _) => ScheduleEnhancedTreeRefresh();
-            closeFileToolStripMenuItem.Click += (_, _) => ScheduleEnhancedTreeRefresh();
-            recentToolStripMenuItem.DropDownItemClicked += (_, _) => ScheduleEnhancedTreeRefresh();
-            DragDrop += (_, _) => ScheduleEnhancedTreeRefresh();
-            _enhancedRightSplit.Panel1.Controls.Add(dataGridView1);
+            _enhancedMainSplit.Panel1.Controls.Add(dataGridView1);
 
             BuildEnhancedPreviewTabs();
-            _enhancedRightSplit.Panel2.Controls.Add(_enhancedPreviewTabs!);
+            _enhancedMainSplit.Panel2.Controls.Add(_enhancedPreviewTabs!);
 
-            rightHost.Controls.Add(_enhancedRightSplit);
+            rightHost.Controls.Add(_enhancedMainSplit);
             rightHost.Controls.Add(_enhancedPackSummary);
-            _enhancedMainSplit.Panel2.Controls.Add(rightHost);
-            EnableEnhancedDragDrop(_enhancedMainSplit);
-
-            Controls.Add(_enhancedMainSplit);
-            Controls.SetChildIndex(_enhancedMainSplit, Math.Min(originalGridIndex, Controls.Count - 1));
+            Controls.Add(rightHost);
+            Controls.SetChildIndex(rightHost, Math.Min(originalGridIndex, Controls.Count - 1));
+            EnableEnhancedDragDrop(rightHost);
 
             integrationToolStripMenuItem.DropDownItems.Add(new ToolStripSeparator());
             var openGdreItem = new ToolStripMenuItem("以 GDRE 開啟目前封包...")
@@ -176,12 +110,8 @@ namespace GodotPCKExplorer.UI
                 ClearEnhancedPreviewEncryptionKey();
             };
 
-            _enhancedFileTree.BeginUpdate();
-            _enhancedFileTree.Nodes.Clear();
-            _enhancedFileTree.EndUpdate();
             RefreshEnhancedPackSummary();
             RefreshEnhancedPackInfo();
-            RebuildEnhancedFileTree();
         }
 
         private void EnableEnhancedDragDrop(Control parent)
@@ -284,29 +214,29 @@ namespace GodotPCKExplorer.UI
         private void EnhancedForm_Shown(object? sender, EventArgs e)
         {
             ApplyEnhancedSplitterDistances();
-            RebuildEnhancedFileTree();
             RefreshEnhancedPackSummary();
             RefreshEnhancedPackInfo();
         }
 
         private void ApplyEnhancedSplitterDistances()
         {
-            if (_enhancedMainSplit == null || _enhancedRightSplit == null)
+            if (_enhancedMainSplit == null)
                 return;
 
             try
             {
-                _enhancedMainSplit.Panel1MinSize = 155;
-                _enhancedMainSplit.Panel2MinSize = 300;
-                int mainMaximum = _enhancedMainSplit.ClientSize.Width - _enhancedMainSplit.Panel2MinSize - _enhancedMainSplit.SplitterWidth;
-                if (mainMaximum >= _enhancedMainSplit.Panel1MinSize)
-                    _enhancedMainSplit.SplitterDistance = Math.Clamp(245, _enhancedMainSplit.Panel1MinSize, mainMaximum);
-
-                _enhancedRightSplit.Panel1MinSize = 105;
-                _enhancedRightSplit.Panel2MinSize = 105;
-                int rightMaximum = _enhancedRightSplit.ClientSize.Height - _enhancedRightSplit.Panel2MinSize - _enhancedRightSplit.SplitterWidth;
-                if (rightMaximum >= _enhancedRightSplit.Panel1MinSize)
-                    _enhancedRightSplit.SplitterDistance = Math.Clamp(190, _enhancedRightSplit.Panel1MinSize, rightMaximum);
+                _enhancedMainSplit.Panel1MinSize = 105;
+                _enhancedMainSplit.Panel2MinSize = 105;
+                int maximum = _enhancedMainSplit.ClientSize.Height -
+                    _enhancedMainSplit.Panel2MinSize - _enhancedMainSplit.SplitterWidth;
+                if (maximum >= _enhancedMainSplit.Panel1MinSize)
+                {
+                    int preferred = (int)(_enhancedMainSplit.ClientSize.Height * 0.62);
+                    _enhancedMainSplit.SplitterDistance = Math.Clamp(
+                        preferred,
+                        _enhancedMainSplit.Panel1MinSize,
+                        maximum);
+                }
             }
             catch (ArgumentOutOfRangeException)
             {
@@ -315,179 +245,8 @@ namespace GodotPCKExplorer.UI
             }
         }
 
-        private void ScheduleEnhancedTreeRefresh()
-        {
-            if (!_enhancedUiInitialized || _enhancedFileTree == null || IsDisposed || !IsHandleCreated || _enhancedTreeRefreshPending)
-                return;
-
-            _enhancedTreeRefreshPending = true;
-            BeginInvoke((Action)(() =>
-            {
-                _enhancedTreeRefreshPending = false;
-                if (!IsDisposed)
-                {
-                    RebuildEnhancedFileTree();
-                    RefreshEnhancedPackSummary();
-                    RefreshEnhancedPackInfo();
-                }
-            }));
-        }
-
-        private void RebuildEnhancedFileTree()
-        {
-            if (_enhancedFileTree == null || IsDisposed)
-                return;
-
-            string? previousPath = (_enhancedFileTree.SelectedNode?.Tag as EnhancedTreeNodeInfo)?.Path;
-            _enhancedFileNodesByPath.Clear();
-            var foldersByPath = new Dictionary<string, TreeNode>(StringComparer.OrdinalIgnoreCase);
-
-            _enhancedFileTree.BeginUpdate();
-            _enhancedFileTree.Nodes.Clear();
-
-            int visibleFileCount = dataGridView1.Rows.Count;
-            var root = new TreeNode($"封包內容 ({visibleFileCount:N0})")
-            {
-                Tag = new EnhancedTreeNodeInfo(string.Empty, true),
-                ToolTipText = "選取以顯示目前篩選結果中的所有檔案。"
-            };
-            _enhancedFileTree.Nodes.Add(root);
-            foldersByPath[string.Empty] = root;
-
-            foreach (DataGridViewRow row in dataGridView1.Rows)
-            {
-                if (row.IsNewRow || row.Cells.Count == 0)
-                    continue;
-
-                string filePath = Convert.ToString(row.Cells[0].Value, CultureInfo.InvariantCulture) ?? string.Empty;
-                if (string.IsNullOrWhiteSpace(filePath))
-                    continue;
-
-                string normalized = filePath.Replace('\\', '/');
-                string prefix = normalized.StartsWith(PCKUtils.PathPrefixUser, StringComparison.Ordinal)
-                    ? PCKUtils.PathPrefixUser
-                    : normalized.StartsWith(PCKUtils.PathPrefixRes, StringComparison.Ordinal)
-                        ? PCKUtils.PathPrefixRes
-                        : string.Empty;
-                string relative = prefix.Length > 0 ? normalized.Substring(prefix.Length) : normalized;
-                string[] parts = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length == 0)
-                    continue;
-
-                TreeNode parent = root;
-                string relativeFolder = string.Empty;
-                for (int i = 0; i < parts.Length - 1; i++)
-                {
-                    relativeFolder = relativeFolder.Length == 0
-                        ? parts[i]
-                        : relativeFolder + "/" + parts[i];
-                    string folderPath = prefix + relativeFolder + "/";
-
-                    if (!foldersByPath.TryGetValue(folderPath, out TreeNode? folderNode))
-                    {
-                        folderNode = new TreeNode(parts[i])
-                        {
-                            Tag = new EnhancedTreeNodeInfo(folderPath, true),
-                            ToolTipText = folderPath
-                        };
-                        parent.Nodes.Add(folderNode);
-                        foldersByPath[folderPath] = folderNode;
-                    }
-
-                    parent = folderNode;
-                }
-
-                TreeNode fileNode = new TreeNode(parts[^1])
-                {
-                    Tag = new EnhancedTreeNodeInfo(filePath, false),
-                    ToolTipText = filePath
-                };
-                parent.Nodes.Add(fileNode);
-                _enhancedFileNodesByPath[filePath] = fileNode;
-            }
-
-            root.Expand();
-            if (!string.IsNullOrEmpty(previousPath))
-            {
-                TreeNode? restore = null;
-                if (!_enhancedFileNodesByPath.TryGetValue(previousPath, out restore))
-                    foldersByPath.TryGetValue(previousPath, out restore);
-                if (restore != null)
-                {
-                    _enhancedTreeSelectionChanging = true;
-                    _enhancedFileTree.SelectedNode = restore;
-                    _enhancedTreeSelectionChanging = false;
-                }
-            }
-
-            _enhancedFileTree.EndUpdate();
-        }
-
-        private void EnhancedFileTree_AfterSelect(object? sender, TreeViewEventArgs e)
-        {
-            if (_enhancedTreeSelectionChanging || e.Node?.Tag is not EnhancedTreeNodeInfo info)
-                return;
-
-            _enhancedTreeSelectionChanging = true;
-            try
-            {
-                dataGridView1.ClearSelection();
-                DataGridViewRow? firstMatch = null;
-                foreach (DataGridViewRow row in dataGridView1.Rows)
-                {
-                    if (row.IsNewRow || row.Cells.Count == 0)
-                        continue;
-
-                    string path = Convert.ToString(row.Cells[0].Value, CultureInfo.InvariantCulture) ?? string.Empty;
-                    bool matches = info.IsDirectory
-                        ? path.StartsWith(info.Path, StringComparison.OrdinalIgnoreCase)
-                        : string.Equals(path, info.Path, StringComparison.OrdinalIgnoreCase);
-                    if (!matches)
-                        continue;
-
-                    row.Selected = true;
-                    firstMatch ??= row;
-                    if (!info.IsDirectory)
-                        break;
-                }
-
-                if (firstMatch != null)
-                {
-                    dataGridView1.CurrentCell = firstMatch.Cells[0];
-                    if (firstMatch.Index >= 0 && firstMatch.Index < dataGridView1.RowCount)
-                        dataGridView1.FirstDisplayedScrollingRowIndex = firstMatch.Index;
-                }
-            }
-            finally
-            {
-                _enhancedTreeSelectionChanging = false;
-            }
-
-            UpdateStatuStrip();
-            RefreshEnhancedSelectedContentForActiveTab();
-        }
-
         private void EnhancedDataGridView_SelectionChanged(object? sender, EventArgs e)
         {
-            if (_enhancedTreeSelectionChanging)
-                return;
-
-            PCKReaderFile? selectedFile = GetSelectedEnhancedFile();
-            if (_enhancedFileTree != null && selectedFile != null &&
-                _enhancedFileNodesByPath.TryGetValue(selectedFile.FilePath, out TreeNode? selectedNode) &&
-                _enhancedFileTree.SelectedNode != selectedNode)
-            {
-                _enhancedTreeSelectionChanging = true;
-                try
-                {
-                    _enhancedFileTree.SelectedNode = selectedNode;
-                }
-                finally
-                {
-                    _enhancedTreeSelectionChanging = false;
-                }
-            }
-
             RefreshEnhancedSelectedContentForActiveTab();
         }
 
@@ -539,18 +298,10 @@ namespace GodotPCKExplorer.UI
         {
             DataGridViewRow? row = dataGridView1.SelectedRows
                 .Cast<DataGridViewRow>()
-                .OrderBy(r => r.Index)
+                .OrderBy(item => item.Index)
                 .FirstOrDefault();
             row ??= dataGridView1.CurrentRow;
-            if (row == null || row.Cells.Count == 0)
-                return null;
-
-            string path = Convert.ToString(row.Cells[0].Value, CultureInfo.InvariantCulture) ?? string.Empty;
-            if (pckReader.Files.TryGetValue(path, out PCKReaderFile? file))
-                return file;
-
-            return pckReader.Files.Values.FirstOrDefault(f =>
-                string.Equals(f.FilePath, path, StringComparison.OrdinalIgnoreCase));
+            return row == null ? null : GetVisibleFileAtRow(row.Index);
         }
 
         private void RefreshEnhancedSelectedFile()
@@ -572,7 +323,7 @@ namespace GodotPCKExplorer.UI
                 if (_enhancedPreviewPlaceholder != null)
                 {
                     _enhancedPreviewPlaceholder.Text = pckReader.IsOpened
-                        ? "請在上方檔案清單或左側檔案樹選取檔案。"
+                        ? "請在上方檔案清單選取檔案。"
                         : "尚未載入 PCK 封包。";
                     _enhancedPreviewPlaceholder.Visible = true;
                 }
@@ -600,11 +351,19 @@ namespace GodotPCKExplorer.UI
                 {
                     ShowEnhancedPreviewPlaceholder($"檔案大小為 {FormatEnhancedSize(file.Size)}，超過預覽上限 {FormatEnhancedSize(maxSize)}。\r\n仍可查看項目資訊，或使用 GDRE／外部工具處理。", false);
                 }
-                else if (TryExtractEnhancedPreviewFile(file, out string extractedPath, out string tempDirectory, out string? error))
+                else if (TryExtractEnhancedPreviewFile(file, out string extractedPath, out string tempDirectory, out string? error, checkMD5: false))
                 {
                     try
                     {
                         string actualMd5 = ComputeEnhancedMd5(extractedPath);
+                        if (file.Version.Pack >= 2 &&
+                            !string.Equals(actualMd5, PCKUtils.ByteArrayToHexString(file.MD5, ""), StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (file.IsEncrypted)
+                                ClearEnhancedPreviewEncryptionKey();
+                            throw new CryptographicException("預覽檔案的 MD5 與 PCK 索引不符，已停止顯示。");
+                        }
+
                         if (isImage)
                         {
                             RefreshEnhancedFileInfo(file, actualMd5);
@@ -679,7 +438,7 @@ namespace GodotPCKExplorer.UI
             _enhancedPreviewPlaceholder.Text = $"{virtualPath}\r\n資源型別：{resourceType}";
         }
 
-        private bool TryExtractEnhancedPreviewFile(PCKReaderFile file, out string extractedPath, out string tempDirectory, out string? error)
+        private bool TryExtractEnhancedPreviewFile(PCKReaderFile file, out string extractedPath, out string tempDirectory, out string? error, bool checkMD5 = true)
         {
             extractedPath = string.Empty;
             error = null;
@@ -706,7 +465,7 @@ namespace GodotPCKExplorer.UI
                     overwriteExisting: true,
                     encKey: key,
                     noKeyMode: PCKExtractNoEncryptionKeyMode.Cancel,
-                    checkMD5: true);
+                    checkMD5: checkMD5);
                 if (!success || !File.Exists(extractedPath))
                 {
                     if (file.IsEncrypted)
@@ -802,16 +561,7 @@ namespace GodotPCKExplorer.UI
                 }
                 else
                 {
-                    using var buffer = new MemoryStream(HexPreviewLength);
-                    foreach (ReadOnlyMemory<byte> block in file.ReadMemoryBlocks())
-                    {
-                        int count = Math.Min(block.Length, HexPreviewLength - (int)buffer.Length);
-                        if (count > 0)
-                            buffer.Write(block.Span[..count]);
-                        if (buffer.Length >= HexPreviewLength)
-                            break;
-                    }
-                    bytes = buffer.ToArray();
+                    bytes = file.ReadPrefix(HexPreviewLength);
                 }
 
                 _enhancedHexPreview.Text = FormatEnhancedHex(bytes, file.Size);
@@ -936,7 +686,7 @@ namespace GodotPCKExplorer.UI
 
             _enhancedPackSummary.Text =
                 $"PCK 格式 {pckReader.PCK_Version.Pack}  |  Godot {pckReader.PCK_Version.Major}.{pckReader.PCK_Version.Minor}.{pckReader.PCK_Version.Revision}  |  " +
-                $"檔案 {pckReader.Files.Count:N0}  |  總大小 {FormatEnhancedSize(pckReader.Files.Values.Sum(f => f.Size))}  |  旗標 {flags}  |  {status}";
+                $"檔案 {pckReader.Files.Count:N0}  |  總大小 {FormatEnhancedSize(TotalOpenedSize)}  |  旗標 {flags}  |  {status}";
             toolTip1.SetToolTip(_enhancedPackSummary, BuildEnhancedPackInformationText());
         }
 
@@ -967,7 +717,7 @@ namespace GodotPCKExplorer.UI
                 AddEnhancedInfoRow(_enhancedPackInfoList, "封包區段大小", $"{Math.Max(0, pckReader.PCK_EndPosition - pckReader.PCK_StartPosition):N0} bytes");
                 AddEnhancedInfoRow(_enhancedPackInfoList, "檔案數量（索引）", pckReader.PCK_FileCount.ToString("N0", CultureInfo.InvariantCulture));
                 AddEnhancedInfoRow(_enhancedPackInfoList, "檔案數量（成功載入）", pckReader.Files.Count.ToString("N0", CultureInfo.InvariantCulture));
-                AddEnhancedInfoRow(_enhancedPackInfoList, "檔案內容總大小", $"{pckReader.Files.Values.Sum(f => f.Size):N0} bytes ({FormatEnhancedSize(pckReader.Files.Values.Sum(f => f.Size))})");
+                AddEnhancedInfoRow(_enhancedPackInfoList, "檔案內容總大小", $"{TotalOpenedSize:N0} bytes ({FormatEnhancedSize(TotalOpenedSize)})");
                 AddEnhancedInfoRow(_enhancedPackInfoList, "檔案基底位址欄位位置", pckReader.PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4 ? FormatEnhancedAddress(pckReader.PCK_FileBaseAddressOffset) : "此格式沒有此欄位");
                 AddEnhancedInfoRow(_enhancedPackInfoList, "檔案基底位址", pckReader.PCK_Version.Pack >= (int)PCKUtils.PACK_VERSION.Godot_4 ? FormatEnhancedAddress(pckReader.PCK_FileBase) : "此格式沒有此欄位");
                 AddEnhancedInfoRow(_enhancedPackInfoList, "索引基底位址欄位位置", FormatEnhancedAddress(pckReader.PCK_IndexBaseAddressOffset));

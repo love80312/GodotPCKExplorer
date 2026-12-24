@@ -207,8 +207,9 @@ namespace GodotPCKExplorer
         /// </summary>
         /// <param name="filePath">Path to the PCK file.</param>
         /// <param name="strVersion">A new version of the file. Format: [pack version].[godot major].[godot minor].[godot patch].</param>
+        /// <param name="cancellationToken">Cancellation token to stop before replacing the original file.</param>
         /// <returns><c>true</c> if successful</returns>
-        public static bool ChangeVersion(string filePath, string strVersion)
+        public static bool ChangeVersion(string filePath, string strVersion, CancellationToken? cancellationToken = null)
         {
             progress?.Log("變更 PCK 版本開始");
             progress?.Log($"輸入檔案：{filePath}");
@@ -242,6 +243,7 @@ namespace GodotPCKExplorer
 
             try
             {
+                cancellationToken?.ThrowIfCancellationRequested();
                 fullPath = Path.GetFullPath(filePath);
                 originalLength = new FileInfo(fullPath).Length;
 
@@ -249,9 +251,10 @@ namespace GodotPCKExplorer
                 {
                     // A complete open is intentional: it detects encrypted indexes and encrypted
                     // file entries before any byte of the original file can be changed.
-                    if (!sourceReader.OpenFile(fullPath, logFileNamesProgress: false))
+                    if (!sourceReader.OpenFile(fullPath, logFileNamesProgress: false, cancellationToken: cancellationToken))
                     {
-                        progress?.ShowMessage("無法完整讀取 PCK。檔案未修改。", "錯誤", MessageType.Error);
+                        if (!(cancellationToken?.IsCancellationRequested ?? false))
+                            progress?.ShowMessage("無法完整讀取 PCK。檔案未修改。", "錯誤", MessageType.Error);
                         return false;
                     }
 
@@ -282,7 +285,19 @@ namespace GodotPCKExplorer
                 using (var source = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var target = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
                 {
-                    source.CopyTo(target);
+                    byte[] copyBuffer = new byte[PCKUtils.BUFFER_MAX_SIZE];
+                    long copiedBytes = 0;
+                    while (true)
+                    {
+                        cancellationToken?.ThrowIfCancellationRequested();
+                        int read = source.Read(copyBuffer, 0, copyBuffer.Length);
+                        if (read <= 0)
+                            break;
+                        target.Write(copyBuffer, 0, read);
+                        copiedBytes += read;
+                        int copyProgress = (int)Math.Min(100L, copiedBytes * 100L / Math.Max(1L, originalLength));
+                        progress?.LogProgress("變更 PCK 版本", copyProgress);
+                    }
                     if (target.Length != originalLength)
                         throw new IOException("暫存檔案大小與原始 PCK 不一致。");
 
@@ -302,11 +317,17 @@ namespace GodotPCKExplorer
                     target.Flush(flushToDisk: true);
                 }
 
+                cancellationToken?.ThrowIfCancellationRequested();
+
                 // Validate the complete temporary file before replacing the original.
                 using (var verificationReader = new PCKReader())
                 {
-                    if (!verificationReader.OpenFile(temporaryPath, logFileNamesProgress: false))
+                    if (!verificationReader.OpenFile(temporaryPath, logFileNamesProgress: false, cancellationToken: cancellationToken))
+                    {
+                        if (cancellationToken?.IsCancellationRequested ?? false)
+                            throw new OperationCanceledException();
                         throw new InvalidDataException("修改後的暫存 PCK 無法重新開啟，已保留原始檔案。 ");
+                    }
                     if (verificationReader.IsEncrypted || verificationReader.PCK_Version != newVersion ||
                         verificationReader.PCK_FileCount != originalFileCount ||
                         verificationReader.PCK_Embedded != originalEmbedded ||
@@ -314,12 +335,18 @@ namespace GodotPCKExplorer
                         throw new InvalidDataException("修改後的 PCK 驗證結果不一致，已保留原始檔案。");
                 }
 
+                cancellationToken?.ThrowIfCancellationRequested();
                 File.Replace(temporaryPath, fullPath, null, ignoreMetadataErrors: true);
                 temporaryPath = null;
 
                 progress?.ShowMessage($"版本資訊已安全變更。新版本：{newVersion}", "進度", MessageType.Info);
                 progress?.Log("PCK 版本資訊變更完成；原始檔案已在驗證成功後才替換。");
                 return true;
+            }
+            catch (OperationCanceledException)
+            {
+                progress?.Log("PCK 版本資訊變更已取消；原始檔案未修改。");
+                return false;
             }
             catch (Exception ex)
             {

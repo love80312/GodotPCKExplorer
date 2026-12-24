@@ -87,8 +87,6 @@
             dataGridView1.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
             dataGridView1.Size = new Size(850, 307);
             dataGridView1.TabIndex = 0;
-            dataGridView1.SortCompare += dataGridView1_SortCompare;
-            dataGridView1.UserDeletedRow += dataGridView1_UserDeletedRow;
             // 
             // filePath
             // 

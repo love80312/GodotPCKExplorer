@@ -12,6 +12,7 @@ namespace PCKBruteforcer.UI
 
         readonly List<Control> browse_buttons = [];
         CancellationTokenSource? cancellationToken = null;
+        CancellationTokenSource? pckInfoCancellation;
         Bruteforcer? bruteforcer;
         Task? bgTask = null;
 
@@ -45,6 +46,7 @@ namespace PCKBruteforcer.UI
 
         private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
         {
+            pckInfoCancellation?.Cancel();
             StopTask();
         }
 
@@ -59,27 +61,119 @@ namespace PCKBruteforcer.UI
             {
                 tb_exe.Text = ofd_exe.FileName;
 
-                update_pck_path_on_exe_select();
-                UpdateFileLengthAdresses();
+                LoadExecutablePckInfoAsync();
             }
         }
 
-        void update_pck_path_on_exe_select()
+        private static bool HasPckHeaderMarker(string path)
         {
-            var pck_path = Path.ChangeExtension(tb_exe.Text, ".pck");
-            if (File.Exists(pck_path))
+            try
             {
-                tb_pck.Text = pck_path;
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (stream.Length < sizeof(int))
+                    return false;
+                Span<byte> marker = stackalloc byte[sizeof(int)];
+                stream.ReadExactly(marker);
+                return BitConverter.ToInt32(marker) == PCKUtils.PCK_MAGIC;
             }
-            else
+            catch
             {
-                using var pck = new PCKReader();
-                pck.OpenFile(tb_exe.Text, show_NotPCKError: false, readOnlyHeaderGodot4: false, logFileNamesProgress: false, disableExceptions: true);
+                return false;
+            }
+        }
 
-                if (pck.IsOpened || pck.IsEncrypted)
+        private static bool HasPckFooterMarker(string path)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (stream.Length < sizeof(int))
+                    return false;
+                stream.Seek(-sizeof(int), SeekOrigin.End);
+                Span<byte> marker = stackalloc byte[sizeof(int)];
+                stream.ReadExactly(marker);
+                return BitConverter.ToInt32(marker) == PCKUtils.PCK_MAGIC;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private async void LoadExecutablePckInfoAsync()
+        {
+            string exePath = tb_exe.Text;
+            if (!File.Exists(exePath))
+                return;
+
+            long exeLength = new FileInfo(exePath).Length;
+            nud_from.Maximum = exeLength;
+            nud_to.Maximum = exeLength;
+
+            string sidecarPck = Path.ChangeExtension(exePath, ".pck");
+            if (File.Exists(sidecarPck))
+            {
+                pckInfoCancellation?.Cancel();
+                tb_pck.Text = sidecarPck;
+                nud_to.Value = exeLength;
+                tb_result.Clear();
+                return;
+            }
+
+            pckInfoCancellation?.Cancel();
+            var currentCancellation = new CancellationTokenSource();
+            pckInfoCancellation = currentCancellation;
+            tb_result.Text = "正在背景檢查執行檔中的 PCK…";
+
+            try
+            {
+                var info = await Task.Run(() =>
                 {
-                    tb_pck.Text = tb_exe.Text;
+                    using var reader = new PCKReader();
+                    bool opened = reader.OpenFile(
+                        exePath,
+                        show_NotPCKError: false,
+                        readOnlyHeaderGodot4: true,
+                        logFileNamesProgress: false,
+                        cancellationToken: currentCancellation.Token);
+                    currentCancellation.Token.ThrowIfCancellationRequested();
+                    return (Opened: opened, Embedded: reader.PCK_Embedded, StartPosition: reader.PCK_StartPosition);
+                }, currentCancellation.Token);
+
+                if (IsDisposed || currentCancellation.IsCancellationRequested ||
+                    !string.Equals(tb_exe.Text, exePath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                if (info.Opened)
+                {
+                    tb_pck.Text = exePath;
+                    nud_to.Value = info.Embedded
+                        ? Math.Clamp((decimal)info.StartPosition, nud_to.Minimum, nud_to.Maximum)
+                        : exeLength;
                 }
+                else
+                {
+                    if (string.Equals(tb_pck.Text, exePath, StringComparison.OrdinalIgnoreCase))
+                        tb_pck.Clear();
+                    nud_to.Value = exeLength;
+                }
+
+                tb_result.Clear();
+            }
+            catch (OperationCanceledException)
+            {
+                // A newer executable path was selected or the form is closing.
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && string.Equals(tb_exe.Text, exePath, StringComparison.OrdinalIgnoreCase))
+                    tb_result.Text = "檢查執行檔中的 PCK 時發生錯誤：" + ex.Message;
+            }
+            finally
+            {
+                if (ReferenceEquals(pckInfoCancellation, currentCancellation))
+                    pckInfoCancellation = null;
+                currentCancellation.Dispose();
             }
         }
 
@@ -108,15 +202,11 @@ namespace PCKBruteforcer.UI
 
                 if (!File.Exists(tb_pck.Text))
                 {
-                    var is_embeded = false;
-                    using (var reader = new PCKReader())
-                    {
-                        reader.OpenFile(tb_exe.Text);
-                        is_embeded = reader.PCK_Embedded;
+                    // The full PCK check is already performed by Bruteforcer.Start on
+                    // its worker thread. Use only the embedded footer marker here.
+                    if (HasPckFooterMarker(tb_exe.Text))
                         tb_pck.Text = tb_exe.Text;
-                    }
-
-                    if (!is_embeded)
+                    else
                     {
                         tb_result.Text = "請指定 .pck 檔案路徑。";
                         return;
@@ -168,28 +258,6 @@ namespace PCKBruteforcer.UI
             else
             {
                 StopTask();
-            }
-        }
-
-        void UpdateFileLengthAdresses()
-        {
-            if (File.Exists(tb_exe.Text))
-            {
-                var f = new FileInfo(tb_exe.Text);
-                nud_from.Maximum = f.Length;
-                nud_to.Maximum = f.Length;
-
-                using var pck = new PCKReader();
-                pck.OpenFile(tb_exe.Text, show_NotPCKError: false, readOnlyHeaderGodot4: true, logFileNamesProgress: false, disableExceptions: true);
-
-                if (pck.PCK_Embedded)
-                {
-                    nud_to.Value = pck.PCK_StartPosition;
-                }
-                else
-                {
-                    nud_to.Value = f.Length;
-                }
             }
         }
 
@@ -326,36 +394,17 @@ namespace PCKBruteforcer.UI
             if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
             {
                 string[]? files = (string[]?)e.Data.GetData(DataFormats.FileDrop);
-                if (files != null && files.Length == 1)
+                if (files is { Length: 1 } && File.Exists(files[0]))
                 {
-                    using var pck = new PCKReader();
-
-                    if (File.Exists(files[0]))
+                    if (HasPckHeaderMarker(files[0]))
                     {
-                        try
-                        {
-                            pck.OpenFile(files[0], show_NotPCKError: false, logFileNamesProgress: false, disableExceptions: true);
-
-                            if (pck.PCK_EndPosition != 0)
-                            {
-                                if (pck.PCK_Embedded)
-                                {
-                                    e.Effect = DragDropEffects.Link;
-                                    return;
-                                }
-                                else
-                                {
-                                    e.Effect = DragDropEffects.Move;
-                                    return;
-                                }
-                            }
-                            else
-                            {
-                                e.Effect = DragDropEffects.Copy;
-                                return;
-                            }
-                        }
-                        finally { }
+                        e.Effect = DragDropEffects.Move;
+                        return;
+                    }
+                    if (HasPckFooterMarker(files[0]))
+                    {
+                        e.Effect = DragDropEffects.Link;
+                        return;
                     }
                 }
             }
@@ -378,8 +427,7 @@ namespace PCKBruteforcer.UI
                     else if (e.Effect == DragDropEffects.Link || e.Effect == DragDropEffects.Copy)
                     {
                         tb_exe.Text = files[0];
-                        update_pck_path_on_exe_select();
-                        UpdateFileLengthAdresses();
+                        LoadExecutablePckInfoAsync();
                     }
                 }
             }

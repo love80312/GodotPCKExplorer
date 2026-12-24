@@ -397,7 +397,6 @@
             dataGridView1.Size = new Size(800, 395);
             dataGridView1.TabIndex = 2;
             dataGridView1.CellMouseClick += dataGridView1_CellMouseClick;
-            dataGridView1.SortCompare += dataGridView1_SortCompare;
             // 
             // statusStrip1
             // 

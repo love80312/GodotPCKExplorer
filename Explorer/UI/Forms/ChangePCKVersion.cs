@@ -1,4 +1,4 @@
-namespace GodotPCKExplorer.UI
+﻿namespace GodotPCKExplorer.UI
 {
     public partial class ChangePCKVersion : Form
     {
@@ -9,28 +9,38 @@ namespace GodotPCKExplorer.UI
             InitializeComponent();
         }
 
-        public void ShowAndOpenFile(string filePath)
+        public void ShowAndOpenFile(string filePath, Form? owner = null)
         {
             if (File.Exists(filePath))
             {
+                PCKVersion originalVersion;
+                bool openSucceeded = false;
                 using (var pck = new PCKReader())
                 {
-                    if (pck.OpenFile(filePath, logFileNamesProgress: false, readOnlyHeaderGodot4: true))
+                    Program.DoTaskWithProgressBar(token =>
                     {
-                        FilePath = filePath;
-                        var ver = pck.PCK_Version;
-                        l_path.Text = $"檔案路徑：\n{Utils.GetShortPath(filePath, 50)}";
-                        l_version.Text = $"原始版本：\n{ver}";
+                        openSucceeded = pck.OpenFile(
+                            filePath,
+                            logFileNamesProgress: false,
+                            readOnlyHeaderGodot4: true,
+                            cancellationToken: token);
+                    }, owner);
 
-                        pckVersionSelector1.SetVersion(ver);
-                        pckVersionSelector1.PackVersionSelectionEnabled = false;
-                    }
-                    else
-                    {
+                    if (!openSucceeded)
                         return;
-                    }
+
+                    originalVersion = pck.PCK_Version;
                 }
-                ShowDialog();
+
+                FilePath = filePath;
+                l_path.Text = $"檔案路徑：\n{Utils.GetShortPath(filePath, 50)}";
+                l_version.Text = $"原始版本：\n{originalVersion}";
+                pckVersionSelector1.SetVersion(originalVersion);
+                pckVersionSelector1.PackVersionSelectionEnabled = false;
+                if (owner != null)
+                    ShowDialog(owner);
+                else
+                    ShowDialog();
                 return;
             }
             else
@@ -46,7 +56,13 @@ namespace GodotPCKExplorer.UI
             if (!ver.IsValid())
                 return;
 
-            if (PCKActions.ChangeVersion(FilePath, $"{ver}"))
+            bool changeSucceeded = false;
+            Program.DoTaskWithProgressBar(token =>
+            {
+                changeSucceeded = PCKActions.ChangeVersion(FilePath, $"{ver}", cancellationToken: token);
+            }, this);
+
+            if (changeSucceeded)
                 Close();
         }
     }

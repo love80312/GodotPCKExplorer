@@ -435,38 +435,104 @@ namespace GodotPCKExplorer
         /// <param name="access"></param>
         /// <param name="share"></param>
         /// <returns></returns>
-        static bool IsReservedWindowsDeviceName(string segment)
+        static bool IsReservedWindowsDeviceName(ReadOnlySpan<char> segment)
         {
-            string deviceName = segment.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
-            return deviceName is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||
-                Regex.IsMatch(deviceName, @"^(COM|LPT)([1-9]|[¹²³])$");
+            // Avoid allocating a string for every segment in a large PCK index.
+            int dotIndex = segment.IndexOf('.');
+            int deviceNameLength = dotIndex >= 0 ? dotIndex : segment.Length;
+            while (deviceNameLength > 0 && segment[deviceNameLength - 1] == ' ')
+                deviceNameLength--;
+            ReadOnlySpan<char> deviceName = segment[..deviceNameLength];
+
+            if (deviceName.Equals("CON".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                deviceName.Equals("PRN".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                deviceName.Equals("AUX".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                deviceName.Equals("NUL".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                deviceName.Equals("CONIN$".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                deviceName.Equals("CONOUT$".AsSpan(), StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (deviceName.Length != 4)
+                return false;
+
+            bool hasReservedPrefix = deviceName[..3].Equals("COM".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+                deviceName[..3].Equals("LPT".AsSpan(), StringComparison.OrdinalIgnoreCase);
+            char suffix = deviceName[3];
+            return hasReservedPrefix && (suffix is >= '1' and <= '9' or '¹' or '²' or '³');
         }
+
+        static readonly char[] InvalidVirtualPathSegmentCharacters = ['<', '>', ':', '"', '|', '?', '*', '\0'];
 
         internal static void ValidatePCKVirtualPath(string path)
         {
             if (string.IsNullOrWhiteSpace(path) || path.IndexOf('\0') >= 0)
                 throw new InvalidDataException("PCK 項目包含空白或無效的虛擬路徑。");
 
-            string normalized = path.Replace('\\', '/');
-            if (normalized.StartsWith(PathPrefixRes, StringComparison.Ordinal))
-                normalized = normalized.Substring(PathPrefixRes.Length);
-            else if (normalized.StartsWith(PathPrefixUser, StringComparison.Ordinal))
-                normalized = normalized.Substring(PathPrefixUser.Length);
+            // The previous implementation normalized slashes and then removed an
+            // optional res:// or user:// prefix. Perform the same checks over spans
+            // to avoid creating a normalized copy and a split array per index entry.
+            ReadOnlySpan<char> normalized = path.AsSpan();
+            int prefixLength = 0;
+            if (StartsWithVirtualPathPrefix(normalized, "res://"))
+                prefixLength = PCK_PREFIX_RES_LENGTH;
+            else if (StartsWithVirtualPathPrefix(normalized, "user://"))
+                prefixLength = PCK_PREFIX_USER_LENGTH;
+            normalized = normalized[prefixLength..];
 
-            if (normalized.StartsWith('/') || Regex.IsMatch(normalized, @"^[A-Za-z]:") || normalized.Contains(':'))
+            if ((normalized.Length > 0 && IsPathSeparator(normalized[0])) || normalized.Contains(':'))
                 throw new InvalidDataException($"PCK 項目必須使用相對虛擬路徑：「{path}」。");
 
-            string[] segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
-            static bool InvalidSegment(string segment)
+            bool foundSegment = false;
+            int position = 0;
+            while (position < normalized.Length)
             {
-                if (segment is "." or ".." || segment.IndexOfAny(new[] { '<', '>', ':', '"', '|', '?', '*', '\0' }) >= 0 ||
-                    segment.EndsWith(' ') || segment.EndsWith('.'))
-                    return true;
-                return IsReservedWindowsDeviceName(segment);
+                while (position < normalized.Length && IsPathSeparator(normalized[position]))
+                    position++;
+                if (position >= normalized.Length)
+                    break;
+
+                int segmentStart = position;
+                while (position < normalized.Length && !IsPathSeparator(normalized[position]))
+                    position++;
+                ReadOnlySpan<char> segment = normalized[segmentStart..position];
+                foundSegment = true;
+
+                if (segment.SequenceEqual(".".AsSpan()) || segment.SequenceEqual("..".AsSpan()) ||
+                    segment.IndexOfAny(InvalidVirtualPathSegmentCharacters) >= 0 ||
+                    segment[^1] is ' ' or '.' || IsReservedWindowsDeviceName(segment))
+                    throw new InvalidDataException($"PCK 項目包含無效的路徑區段：「{path}」。");
             }
 
-            if (segments.Length == 0 || segments.Any(InvalidSegment))
+            if (!foundSegment)
                 throw new InvalidDataException($"PCK 項目包含無效的路徑區段：「{path}」。");
+        }
+
+        const int PCK_PREFIX_RES_LENGTH = 6;
+        const int PCK_PREFIX_USER_LENGTH = 7;
+
+        static bool IsPathSeparator(char value) => value is '/' or '\\';
+
+        static bool StartsWithVirtualPathPrefix(ReadOnlySpan<char> path, string prefix)
+        {
+            if (path.Length < prefix.Length)
+                return false;
+
+            for (int i = 0; i < prefix.Length; i++)
+            {
+                char actual = path[i];
+                char expected = prefix[i];
+                if (expected == '/')
+                {
+                    if (!IsPathSeparator(actual))
+                        return false;
+                }
+                else if (actual != expected)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         internal static string GetSafeExtractionPath(string basePath, string relativePath)
