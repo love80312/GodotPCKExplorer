@@ -1,4 +1,7 @@
-﻿using GodotPCKExplorer.GlobalShared;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using GodotPCKExplorer.GlobalShared;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -56,6 +59,11 @@ namespace GodotPCKExplorer.UI
         public bool MainFormMatchCaseFilter { get; set; } = false;
         public bool MainFormShowConsole { get; set; } = false;
         public string SkipVersion { get; set; } = "";
+        public int MainFormWindowWidth { get; set; } = 900;
+        public int MainFormWindowHeight { get; set; } = 620;
+        public int MainFormWindowX { get; set; } = int.MinValue;
+        public int MainFormWindowY { get; set; } = int.MinValue;
+        public bool MainFormWindowMaximized { get; set; } = false;
 
         #endregion
 
