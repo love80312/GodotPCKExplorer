@@ -55,6 +55,8 @@ namespace GodotPCKExplorer.UI
 
             _featureUiInitialized = true;
             InitializeFeatureBrowser();
+            InitializeFeatureGdreSelection();
+            InitializeFeatureFontSettings();
             RestoreFeatureWindowBounds();
 
             TextChanged += FeaturePackTitleChanged;
@@ -223,7 +225,10 @@ namespace GodotPCKExplorer.UI
                 "排除條件優先；只有排除條件時，顯示其餘未被排除的檔案。\r\n" +
                 "空格不代表分隔，也不會執行 AND；不支援逗號分隔或一般正規表示式。按 Enter 或「篩選」套用。";
 
+            // Use the DataGridView's native header-click event. The explicit virtual-row
+            // reset below invalidates cached cell values after the backing list is replaced.
             dataGridView1.ColumnHeaderMouseClick -= dataGridView1_ColumnHeaderMouseClick;
+            dataGridView1.ColumnHeaderMouseClick -= FeatureGrid_ColumnHeaderMouseClick;
             dataGridView1.ColumnHeaderMouseClick += FeatureGrid_ColumnHeaderMouseClick;
             UpdateFeatureSortGlyphs();
 
@@ -726,7 +731,10 @@ namespace GodotPCKExplorer.UI
                 ? "目前：區分大小寫。按一下切換為不區分大小寫。"
                 : "目前：不區分大小寫。按一下切換為區分大小寫。";
             tsmi_match_case_filter.AccessibleName = matchCase ? "區分大小寫" : "不區分大小寫";
-            UpdateMatchCaseFilterButton();
+            if (_featureUiFont != null)
+                tsmi_match_case_filter.Font = matchCase ? _featureUiFont : (_featureMatchCaseStrikeoutFont ?? _featureUiFont);
+            else
+                UpdateMatchCaseFilterButton();
         }
 
         private void FeatureSearchText_KeyDown(object? sender, KeyEventArgs e)
@@ -840,7 +848,7 @@ namespace GodotPCKExplorer.UI
                 _featureDisplayedFolder = folder;
                 UpdateFeatureSortGlyphs();
                 _featureHasActiveFilter = hasFilter;
-                ApplyVisibleFilesToGrid();
+                RefreshFeatureGridRows();
                 extractFilteredToolStripMenuItem.Enabled = hasFilter;
                 UpdateStatuStrip();
 
@@ -958,18 +966,34 @@ namespace GodotPCKExplorer.UI
 
         private void FeatureGrid_ColumnHeaderMouseClick(object? sender, DataGridViewCellMouseEventArgs e)
         {
-            if (e.ColumnIndex < 0 || e.ColumnIndex >= dataGridView1.Columns.Count || visibleFiles.Count < 2)
+            if (e.Button != MouseButtons.Left)
+                return;
+            FeatureSortByColumn(e.ColumnIndex);
+        }
+
+        private void FeatureSortByColumn(int columnIndex)
+        {
+            if (columnIndex < 0 || columnIndex >= dataGridView1.Columns.Count || visibleFiles.Count < 2)
                 return;
 
-            if (virtualSortColumn == e.ColumnIndex)
+            string columnName = dataGridView1.Columns[columnIndex].Name;
+            if (columnName is not ("path" or "offset" or "size" or "encrypted" or "removal"))
+                return;
+
+            if (virtualSortColumn == columnIndex)
                 virtualSortAscending = !virtualSortAscending;
             else
             {
-                virtualSortColumn = e.ColumnIndex;
+                virtualSortColumn = columnIndex;
                 virtualSortAscending = true;
             }
 
             UpdateFeatureSortGlyphs();
+            if (_featureBreadcrumb != null)
+            {
+                string direction = virtualSortAscending ? "升冪" : "降冪";
+                _featureBreadcrumb.Text = $"正在依「{dataGridView1.Columns[columnIndex].HeaderText}」{direction}排序…";
+            }
             _ = SortFeatureVisibleFilesAsync();
         }
 
@@ -1015,7 +1039,9 @@ namespace GodotPCKExplorer.UI
                 else
                 {
                     token.ThrowIfCancellationRequested();
-                    // Preserve the archive snapshot: it is also used by lazy folder scans.
+                    // Small filtered/folder lists are sorted in place on the UI thread,
+                    // matching the original low-allocation path. Only clone the master
+                    // archive snapshot, which is also used by lazy folder scans.
                     target = sourceIsArchiveSnapshot ? new List<PCKReaderFile>(source) : source;
                     SortFeatureFiles(target, sortColumn, sortAscending);
                 }
@@ -1025,9 +1051,16 @@ namespace GodotPCKExplorer.UI
                     return;
 
                 visibleFiles = target;
-                ApplyVisibleFilesToGrid();
+                RefreshFeatureGridRows();
                 UpdateFeatureSortGlyphs();
                 UpdateStatuStrip();
+                if (_featureBreadcrumb != null)
+                {
+                    string folderName = GetFeatureFolderDisplayPath(_featureDisplayedFolder);
+                    string direction = sortAscending ? "升冪" : "降冪";
+                    string heading = dataGridView1.Columns[sortColumn].HeaderText;
+                    _featureBreadcrumb.Text = $"{folderName}  |  依「{heading}」{direction}排序，共 {visibleFiles.Count:N0} 個檔案";
+                }
             }
             catch (OperationCanceledException)
             {
@@ -1047,11 +1080,35 @@ namespace GodotPCKExplorer.UI
             }
         }
 
+        private void RefreshFeatureGridRows()
+        {
+            int rowCount = visibleFiles.Count;
+            dataGridView1.SuspendLayout();
+            try
+            {
+                dataGridView1.ClearSelection();
+                dataGridView1.CurrentCell = null;
+
+                // In VirtualMode, RowCount can remain unchanged after replacing the
+                // backing list. Resetting the virtual row index forces CellValueNeeded
+                // to retrieve the newly sorted records instead of showing stale cells.
+                dataGridView1.RowCount = 0;
+                if (rowCount > 0)
+                    dataGridView1.RowCount = rowCount;
+                dataGridView1.Invalidate(true);
+            }
+            finally
+            {
+                dataGridView1.ResumeLayout();
+            }
+        }
+
         private void UpdateFeatureSortGlyphs()
         {
             foreach (DataGridViewColumn column in dataGridView1.Columns)
             {
                 column.SortMode = DataGridViewColumnSortMode.Programmatic;
+                column.HeaderCell.ToolTipText = "點擊欄位標題排序；再次點擊可切換升冪／降冪。";
                 column.HeaderCell.SortGlyphDirection = column.Index == virtualSortColumn
                     ? (virtualSortAscending ? SortOrder.Ascending : SortOrder.Descending)
                     : SortOrder.None;

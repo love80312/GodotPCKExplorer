@@ -64,6 +64,10 @@ namespace GodotPCKExplorer.UI
         public int MainFormWindowX { get; set; } = int.MinValue;
         public int MainFormWindowY { get; set; } = int.MinValue;
         public bool MainFormWindowMaximized { get; set; } = false;
+        public string MainFormUiFontName { get; set; } = "Microsoft JhengHei UI";
+        public float MainFormUiFontSize { get; set; } = 12F;
+        public int MainFormUiFontStyle { get; set; } = 0;
+        public string MainFormGdreExecutablePath { get; set; } = "";
 
         #endregion
 
