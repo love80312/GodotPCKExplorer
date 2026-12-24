@@ -39,7 +39,12 @@ namespace Tests
             }
         }
 
-        static readonly string DefaultGodotArgs = "--headless --quit";
+        // Godot 3 uses --no-window on Windows; Godot 4 uses --headless.
+        // Keep the existing arguments unchanged on Linux and for Godot 4.
+        string DefaultGodotArgs =>
+            OperatingSystem.IsWindows() && GodotVersionMajor < 4
+                ? "--no-window --quit"
+                : "--headless --quit";
 
         string test_folder_name;
         string binaries_base;
@@ -98,7 +103,7 @@ namespace Tests
 
             if (!PCKActions.IsInited)
                 PCKActions.Init(new ProgressReporterTests($"{TestContext.CurrentContext.Test.MethodName ?? "!NoTest!"}({GodotVersion})"));
-            ConsoleCommands.InitLogs(t => Console.WriteLine($"[Console ({test_folder_name})] {t}"), ex => Console.WriteLine($"[Console ({test_folder_name}) ⚠] {ex.GetType().Name}:\n{ex.Message}\nStackTrace:\n{ex.StackTrace}"));
+            ConsoleCommands.InitLogs(t => Console.WriteLine($"[Console ({test_folder_name})] {t}"), ex => Console.WriteLine($"[Console ({test_folder_name} ⚠] {ex.GetType().Name}:\n{ex.Message}\nStackTrace:\n{ex.StackTrace}"));
 
             if (!Directory.Exists(binaries_base))
                 Directory.CreateDirectory(binaries_base);
@@ -897,7 +902,6 @@ namespace Tests
             Assert.That(PCKActions.Extract(pck, extracted, true, encKey: enc_key), Is.True);
             Title("Extract PCK wrong");
             Assert.That(PCKActions.Extract(pck, extracted + "Wrong", true, encKey: wrong_enc_key), Is.False);
-
             Title("Pack PCK");
             Assert.That(PCKActions.Pack(extracted, pck_new, ver, encIndex: true, encFiles: true, encKey: enc_key), Is.True);
             Title("Pack PCK only files");
