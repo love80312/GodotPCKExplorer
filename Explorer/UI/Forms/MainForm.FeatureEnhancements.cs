@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -20,15 +20,16 @@ namespace GodotPCKExplorer.UI
         private sealed record FeatureFolder(string Root, string RelativePath, bool IsArchiveRoot = false);
         private sealed record FeatureDirectory(string Name, FeatureFolder Folder, bool HasChildren);
         private sealed record FeatureFilterClause(bool Exclude, Regex Expression);
+        private readonly record struct FeaturePathParts(string Path, string Root, int RelativeStart);
 
         private static readonly object FeatureLazyNodeTag = new();
         private static readonly object FeatureLoadingNodeTag = new();
 
-        private const string FeatureOtherRoot = "__other";
         private const int FeatureBackgroundThreshold = 4096;
 
         private bool _featureUiInitialized;
         private bool _featureIsClosing;
+        private bool _featureSuppressPackEvents;
         private bool _featureReloadPending;
         private bool _featureHasActiveFilter;
         private int _featurePackGeneration;
@@ -57,6 +58,15 @@ namespace GodotPCKExplorer.UI
 
             TextChanged += FeaturePackTitleChanged;
             tssl_version_and_stats.TextChanged += FeaturePackStatusChanged;
+
+            // Route all primary UI entry points through the PE-section-aware opener.
+            openFileToolStripMenuItem.Click -= openFileToolStripMenuItem_Click;
+            openFileToolStripMenuItem.Click += FeatureOpenFileDialog_Click;
+            Shown -= ExplorerMainForm_Shown;
+            Shown += FeatureApplyLayoutAfterShown;
+            Shown += FeatureExplorerMainForm_Shown;
+            closeFileToolStripMenuItem.Click += FeatureReleaseExternalReaderAfterClose;
+            recentToolStripMenuItem.DropDownOpening += FeatureRefreshRecentMenu;
 
             // The designer registered Form1_FormClosing before this partial class loads.
             // Cancel background scans and save settings before CloseFile releases the PCK reader.
@@ -117,40 +127,55 @@ namespace GodotPCKExplorer.UI
             };
 
             dataGridView1.Dock = DockStyle.Fill;
-            dataGridView1.RowHeadersVisible = false;
-            dataGridView1.ColumnHeadersHeight = Math.Max(dataGridView1.ColumnHeadersHeight, 28);
+            dataGridView1.ColumnHeadersVisible = true;
+            dataGridView1.RowHeadersVisible = true;
+            dataGridView1.RowHeadersWidth = 56;
+            dataGridView1.RowHeadersWidthSizeMode = DataGridViewRowHeadersWidthSizeMode.DisableResizing;
+            dataGridView1.ColumnHeadersHeight = Math.Max(dataGridView1.ColumnHeadersHeight, 30);
             dataGridView1.RowTemplate.Height = Math.Max(dataGridView1.RowTemplate.Height, 24);
+            dataGridView1.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
             if (dataGridView1.Columns["path"] is DataGridViewColumn pathColumn)
+            {
                 pathColumn.HeaderText = "名稱／相對路徑";
+                pathColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+                pathColumn.FillWeight = 68F;
+                pathColumn.MinimumWidth = 180;
+            }
+            if (dataGridView1.Columns["offset"] is DataGridViewColumn offsetColumn)
+            {
+                offsetColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+                offsetColumn.FillWeight = 18F;
+                offsetColumn.MinimumWidth = 95;
+            }
+            if (dataGridView1.Columns["size"] is DataGridViewColumn sizeColumn)
+            {
+                sizeColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+                sizeColumn.FillWeight = 14F;
+                sizeColumn.MinimumWidth = 82;
+            }
             dataGridView1.CellFormatting += FeatureGrid_CellFormatting;
             dataGridView1.CellToolTipTextNeeded += FeatureGrid_CellToolTipTextNeeded;
+            dataGridView1.RowPostPaint += FeatureGrid_RowPostPaint;
 
             _featureBrowseSplit.Panel1.Controls.Add(_featureFolderTree);
             _featureBrowseSplit.Panel2.Controls.Add(dataGridView1);
 
+            // The previous summary label and the new breadcrumb both displayed an
+            // "尚未載入 PCK" message. Keep the old label object for legacy helper methods,
+            // but remove it from the visible hierarchy so only one path/status row remains.
+            if (_enhancedPackSummary != null)
+            {
+                host.Controls.Remove(_enhancedPackSummary);
+                _enhancedPackSummary.Visible = false;
+            }
+
             host.Controls.Add(_featureBrowseSplit);
             host.Controls.Add(_featureBreadcrumb);
-            if (_enhancedPackSummary != null)
-                host.Controls.SetChildIndex(_enhancedPackSummary, 0);
-            host.Controls.SetChildIndex(_featureBreadcrumb, _enhancedPackSummary == null ? 0 : 1);
-            host.Controls.SetChildIndex(_featureBrowseSplit, host.Controls.Count - 1);
+            host.Controls.SetChildIndex(_featureBreadcrumb, 0);
+            host.Controls.SetChildIndex(_featureBrowseSplit, 1);
 
-            try
-            {
-                _featureBrowseSplit.Panel1MinSize = 155;
-                _featureBrowseSplit.Panel2MinSize = 260;
-                int usableWidth = _featureBrowseSplit.ClientSize.Width -
-                    _featureBrowseSplit.Panel1MinSize - _featureBrowseSplit.Panel2MinSize -
-                    _featureBrowseSplit.SplitterWidth;
-                if (usableWidth >= 0)
-                    _featureBrowseSplit.SplitterDistance = Math.Clamp(220,
-                        _featureBrowseSplit.Panel1MinSize,
-                        _featureBrowseSplit.ClientSize.Width - _featureBrowseSplit.Panel2MinSize - _featureBrowseSplit.SplitterWidth);
-            }
-            catch (ArgumentOutOfRangeException)
-            {
-                // The split distance will be recalculated by WinForms after the form is shown.
-            }
+            // Do not set SplitterDistance here: at OnLoad the docked host can still have
+            // its temporary 150px design-time width. Set final dimensions in Shown instead.
 
             // Replace the original single-pattern filter handlers with the extended wildcard
             // grammar. The parser still treats all user input as escaped wildcard text.
@@ -278,19 +303,23 @@ namespace GodotPCKExplorer.UI
                 extension.Equals(".aab", StringComparison.OrdinalIgnoreCase))
             {
                 Program.ShowMessage(
-                    "APK／AAB 拖放的相容性修正先暫緩，避免大型封裝在拖放時造成長時間等待。\r\n\r\n目前可使用「檔案 → 開啟檔案」測試既有的 Android Sparse Bundle 讀取功能。",
+                    "APK／AAB 拖放解析暫緩。請使用「檔案 → 開啟檔案」測試既有 Android Sparse Bundle 讀取流程。",
                     "APK／AAB 拖放暫緩",
                     MessageType.Info);
                 return;
             }
 
-            // DragDrop is itself the acceptance event; do not reject a valid drop because the
-            // shell reports a different final effect than DragEnter supplied.
-            OpenFile(files[0]);
+            OpenFeaturePath(files[0]);
         }
 
         private void FeaturePackTitleChanged(object? sender, EventArgs e)
         {
+            if (_featureSuppressPackEvents)
+                return;
+
+            if (string.Equals(Text, FormBaseTitle, StringComparison.Ordinal))
+                ReleaseFeatureExternalPckReader();
+
             // Cancel any background work immediately when a new pack starts loading or the
             // current pack closes. The queued reload below captures the final completed index.
             _featurePackGeneration++;
@@ -309,7 +338,7 @@ namespace GodotPCKExplorer.UI
         {
             // A title change can be followed by a modal loading dialog. If its queued callback
             // ran while loading, keep the request pending and retry when the final status arrives.
-            if (_featureIsClosing || !_featureReloadPending ||
+            if (_featureIsClosing || _featureSuppressPackEvents || !_featureReloadPending ||
                 tssl_version_and_stats.Text.StartsWith("正在載入", StringComparison.Ordinal))
                 return;
 
@@ -361,17 +390,39 @@ namespace GodotPCKExplorer.UI
 
             if (_featureFolderTree != null)
             {
-                _featureFolderTree.BeginUpdate();
-                _featureFolderTree.Nodes.Clear();
-                var root = new TreeNode("PCK 封包")
+                TreeNode root = new("PCK 封包")
                 {
                     Tag = _featureCurrentFolder
                 };
-                root.Nodes.Add(CreateFeatureLazyNode());
-                _featureFolderTree.Nodes.Add(root);
-                _featureFolderTree.SelectedNode = root;
-                _featureFolderTree.EndUpdate();
-                root.Expand();
+
+                _featureFolderTree.BeginUpdate();
+                try
+                {
+                    _featureFolderTree.Nodes.Clear();
+                    _featureFolderTree.Nodes.Add(root);
+                    // AfterExpand requires exactly one lazy marker. A second marker makes
+                    // the handler return immediately and leaves the directory tree empty.
+                    if (pckReader.IsOpened && _featureAllFiles.Count > 0)
+                    {
+                        root.Nodes.Add(CreateFeatureLazyNode());
+                    }
+                    else
+                    {
+                        string emptyLabel = pckReader.IsOpened
+                            ? "封包沒有可列出的檔案"
+                            : "載入封包後顯示目錄";
+                        root.Nodes.Add(new TreeNode(emptyLabel) { Tag = FeatureLoadingNodeTag });
+                    }
+
+                    _featureFolderTree.SelectedNode = root;
+                }
+                finally
+                {
+                    _featureFolderTree.EndUpdate();
+                }
+
+                if (pckReader.IsOpened && _featureAllFiles.Count > 0)
+                    root.Expand();
             }
 
             if (_featureBreadcrumb != null)
@@ -428,18 +479,24 @@ namespace GodotPCKExplorer.UI
                 }
 
                 _featureFolderTree.BeginUpdate();
-                e.Node.Nodes.Clear();
-                foreach (FeatureDirectory child in children)
+                try
                 {
-                    var childNode = new TreeNode(child.Name)
+                    e.Node.Nodes.Clear();
+                    foreach (FeatureDirectory child in children)
                     {
-                        Tag = child.Folder
-                    };
-                    if (child.HasChildren)
-                        childNode.Nodes.Add(CreateFeatureLazyNode());
-                    e.Node.Nodes.Add(childNode);
+                        var childNode = new TreeNode(child.Name)
+                        {
+                            Tag = child.Folder
+                        };
+                        if (child.HasChildren)
+                            childNode.Nodes.Add(CreateFeatureLazyNode());
+                        e.Node.Nodes.Add(childNode);
+                    }
                 }
-                _featureFolderTree.EndUpdate();
+                finally
+                {
+                    _featureFolderTree.EndUpdate();
+                }
 
             }
             catch (OperationCanceledException)
@@ -497,14 +554,15 @@ namespace GodotPCKExplorer.UI
                     if ((processed++ & 2047) == 0)
                         token.ThrowIfCancellationRequested();
 
-                    (string root, string relative) = SplitFeaturePath(file.FilePath);
+                    FeaturePathParts parts = GetFeaturePathParts(file.FilePath);
+                    ReadOnlySpan<char> relative = parts.Path.AsSpan(parts.RelativeStart);
                     if (relative.Length == 0)
                         continue;
 
-                    if (!roots.ContainsKey(root))
-                        roots.Add(root, false);
-                    if (relative.Contains('/'))
-                        roots[root] = true;
+                    if (!roots.ContainsKey(parts.Root))
+                        roots.Add(parts.Root, false);
+                    if (relative.IndexOf('/') >= 0)
+                        roots[parts.Root] = true;
                 }
 
                 return roots
@@ -532,18 +590,19 @@ namespace GodotPCKExplorer.UI
                 if ((index++ & 2047) == 0)
                     token.ThrowIfCancellationRequested();
 
-                (string root, string relative) = SplitFeaturePath(file.FilePath);
-                if (!string.Equals(root, parent.Root, StringComparison.Ordinal) ||
-                    !relative.StartsWith(prefix, StringComparison.Ordinal))
+                FeaturePathParts parts = GetFeaturePathParts(file.FilePath);
+                ReadOnlySpan<char> relative = parts.Path.AsSpan(parts.RelativeStart);
+                if (!string.Equals(parts.Root, parent.Root, StringComparison.Ordinal) ||
+                    !relative.StartsWith(prefix.AsSpan(), StringComparison.Ordinal))
                     continue;
 
-                string remainder = relative[prefix.Length..];
+                ReadOnlySpan<char> remainder = relative[prefix.Length..];
                 int separator = remainder.IndexOf('/');
                 if (separator <= 0)
                     continue;
 
-                string name = remainder[..separator];
-                bool hasNestedFolder = remainder.IndexOf('/', separator + 1) >= 0;
+                string name = remainder[..separator].ToString();
+                bool hasNestedFolder = remainder[(separator + 1)..].IndexOf('/') >= 0;
                 if (directories.TryGetValue(name, out bool existing))
                     directories[name] = existing || hasNestedFolder;
                 else
@@ -561,18 +620,21 @@ namespace GodotPCKExplorer.UI
                 .ToList();
         }
 
-        private static (string Root, string Relative) SplitFeaturePath(string path)
+        private static FeaturePathParts GetFeaturePathParts(string path)
         {
-            string normalized = path.Replace('\\', '/');
+            // Most PCK paths are already normalized with forward slashes. Avoid allocating
+            // a replacement string for every file while scanning large indexes.
+            string normalized = path.IndexOf('\\') >= 0 ? path.Replace('\\', '/') : path;
             if (normalized.StartsWith("res://", StringComparison.Ordinal))
-                return ("res://", normalized[6..]);
+                return new FeaturePathParts(normalized, "res://", 6);
             if (normalized.StartsWith("user://", StringComparison.Ordinal))
-                return ("user://", normalized[7..]);
-            return (FeatureOtherRoot, normalized.TrimStart('/'));
+                return new FeaturePathParts(normalized, "user://", 7);
+
+            // Godot PCK packers normally store project paths without the res:// prefix.
+            return new FeaturePathParts(normalized, "res://", 0);
         }
 
-        private static string FeatureRootLabel(string root) =>
-            root == FeatureOtherRoot ? "其他路徑" : root;
+        private static string FeatureRootLabel(string root) => root;
 
         private void FeatureFolderTree_AfterSelect(object? sender, TreeViewEventArgs e)
         {
@@ -682,82 +744,26 @@ namespace GodotPCKExplorer.UI
             bool sortAscending = virtualSortAscending;
             string filterText = searchText.Text.Trim();
 
-            List<PCKReaderFile> BuildResult()
-            {
-                var result = new List<PCKReaderFile>(Math.Min(source.Count, 4096));
-                string prefix = folder.RelativePath.Length == 0
-                    ? string.Empty
-                    : folder.RelativePath + "/";
-                int processed = 0;
-
-                foreach (PCKReaderFile file in source)
-                {
-                    if ((processed++ & 2047) == 0)
-                        token.ThrowIfCancellationRequested();
-
-                    (string root, string relative) = SplitFeaturePath(file.FilePath);
-                    string remainder;
-
-                    if (folder.IsArchiveRoot)
-                    {
-                        remainder = relative;
-                        if (!hasFilter && relative.Contains('/'))
-                            continue;
-                    }
-                    else
-                    {
-                        if (!string.Equals(root, folder.Root, StringComparison.Ordinal) ||
-                            !relative.StartsWith(prefix, StringComparison.Ordinal))
-                            continue;
-
-                        remainder = relative[prefix.Length..];
-                        if (!hasFilter && remainder.Contains('/'))
-                            continue;
-                    }
-
-                    if (hasFilter)
-                    {
-                        bool hasPositive = false;
-                        bool positiveMatched = false;
-                        bool excluded = false;
-                        foreach (FeatureFilterClause clause in clauses)
-                        {
-                            if (clause.Exclude)
-                            {
-                                if (clause.Expression.IsMatch(file.FilePath))
-                                {
-                                    excluded = true;
-                                    break;
-                                }
-                            }
-                            else
-                            {
-                                hasPositive = true;
-                                if (!positiveMatched && clause.Expression.IsMatch(file.FilePath))
-                                    positiveMatched = true;
-                            }
-                        }
-
-                        if (excluded || (hasPositive && !positiveMatched))
-                            continue;
-                    }
-
-                    result.Add(file);
-                }
-
-                SortFeatureFiles(result, sortColumn, sortAscending);
-                return result;
-            }
-
             try
             {
                 List<PCKReaderFile> result;
-                if (source.Count >= FeatureBackgroundThreshold)
+                // The unfiltered archive root is already the stable full-file snapshot.
+                // Reuse that exact list instead of allocating and filling a second list
+                // after every PCK open; this matters for large packs on memory-constrained PCs.
+                if (folder.IsArchiveRoot && !hasFilter && sortColumn < 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    result = source;
+                }
+                else if (source.Count >= FeatureBackgroundThreshold)
                 {
                     await _featureBackgroundWorkGate.WaitAsync(token);
                     try
                     {
-                        result = await Task.Run(BuildResult, token);
+                        result = await Task.Run(
+                            () => BuildFeatureFilteredFiles(source, folder, clauses, hasFilter,
+                                sortColumn, sortAscending, token),
+                            token);
                     }
                     finally
                     {
@@ -766,7 +772,8 @@ namespace GodotPCKExplorer.UI
                 }
                 else
                 {
-                    result = BuildResult();
+                    result = BuildFeatureFilteredFiles(source, folder, clauses, hasFilter,
+                        sortColumn, sortAscending, token);
                 }
 
                 if (IsDisposed || token.IsCancellationRequested || generation != _featureFilterGeneration)
@@ -803,6 +810,74 @@ namespace GodotPCKExplorer.UI
                     _featureFilterCancellation = null;
                 cancellation.Dispose();
             }
+        }
+
+        private static List<PCKReaderFile> BuildFeatureFilteredFiles(
+            IReadOnlyList<PCKReaderFile> source,
+            FeatureFolder folder,
+            IReadOnlyList<FeatureFilterClause> clauses,
+            bool hasFilter,
+            int sortColumn,
+            bool sortAscending,
+            CancellationToken token)
+        {
+            var result = new List<PCKReaderFile>(Math.Min(source.Count, 4096));
+            string prefix = folder.RelativePath.Length == 0
+                ? string.Empty
+                : folder.RelativePath + "/";
+            int processed = 0;
+
+            foreach (PCKReaderFile file in source)
+            {
+                if ((processed++ & 2047) == 0)
+                    token.ThrowIfCancellationRequested();
+
+                FeaturePathParts parts = GetFeaturePathParts(file.FilePath);
+                ReadOnlySpan<char> relative = parts.Path.AsSpan(parts.RelativeStart);
+                if (!folder.IsArchiveRoot)
+                {
+                    if (!string.Equals(parts.Root, folder.Root, StringComparison.Ordinal) ||
+                        !relative.StartsWith(prefix.AsSpan(), StringComparison.Ordinal))
+                        continue;
+
+                    ReadOnlySpan<char> remainder = relative[prefix.Length..];
+                    if (!hasFilter && remainder.IndexOf('/') >= 0)
+                        continue;
+                }
+
+                if (hasFilter)
+                {
+                    bool hasPositive = false;
+                    bool positiveMatched = false;
+                    bool excluded = false;
+
+                    foreach (FeatureFilterClause clause in clauses)
+                    {
+                        if (clause.Exclude)
+                        {
+                            if (clause.Expression.IsMatch(file.FilePath))
+                            {
+                                excluded = true;
+                                break;
+                            }
+                        }
+                        else
+                        {
+                            hasPositive = true;
+                            if (!positiveMatched && clause.Expression.IsMatch(file.FilePath))
+                                positiveMatched = true;
+                        }
+                    }
+
+                    if (excluded || (hasPositive && !positiveMatched))
+                        continue;
+                }
+
+                result.Add(file);
+            }
+
+            SortFeatureFiles(result, sortColumn, sortAscending);
+            return result;
         }
 
         private static void SortFeatureFiles(List<PCKReaderFile> files, int sortColumn, bool ascending)
@@ -852,23 +927,24 @@ namespace GodotPCKExplorer.UI
 
         private string GetFeatureDisplayPath(PCKReaderFile file)
         {
-            (string root, string relative) = SplitFeaturePath(file.FilePath);
+            FeaturePathParts parts = GetFeaturePathParts(file.FilePath);
+            ReadOnlySpan<char> relative = parts.Path.AsSpan(parts.RelativeStart);
             if (_featureDisplayedFolder.IsArchiveRoot)
-                return root == FeatureOtherRoot ? relative : root + relative;
+                return parts.Root + relative.ToString();
 
             string prefix = _featureDisplayedFolder.RelativePath.Length == 0
                 ? string.Empty
                 : _featureDisplayedFolder.RelativePath + "/";
-            string remainder = string.Equals(root, _featureDisplayedFolder.Root, StringComparison.Ordinal) &&
-                relative.StartsWith(prefix, StringComparison.Ordinal)
+            ReadOnlySpan<char> remainder = string.Equals(parts.Root, _featureDisplayedFolder.Root, StringComparison.Ordinal) &&
+                relative.StartsWith(prefix.AsSpan(), StringComparison.Ordinal)
                 ? relative[prefix.Length..]
-                : file.FilePath;
+                : file.FilePath.AsSpan();
 
             if (_featureHasActiveFilter)
-                return remainder;
+                return remainder.ToString();
 
             int separator = remainder.LastIndexOf('/');
-            return separator >= 0 ? remainder[(separator + 1)..] : remainder;
+            return (separator >= 0 ? remainder[(separator + 1)..] : remainder).ToString();
         }
 
         private void FeatureGrid_CellToolTipTextNeeded(object? sender, DataGridViewCellToolTipTextNeededEventArgs e)
@@ -879,6 +955,79 @@ namespace GodotPCKExplorer.UI
 
             if (GetVisibleFileAtRow(e.RowIndex) is PCKReaderFile file)
                 e.ToolTipText = file.FilePath;
+        }
+
+        private void FeatureGrid_RowPostPaint(object? sender, DataGridViewRowPostPaintEventArgs e)
+        {
+            if (!dataGridView1.RowHeadersVisible || e.RowIndex < 0)
+                return;
+
+            Rectangle headerBounds = dataGridView1.GetCellDisplayRectangle(-1, e.RowIndex, false);
+            if (headerBounds.Width <= 0 || headerBounds.Height <= 0)
+                return;
+
+            string rowNumber = (e.RowIndex + 1).ToString(System.Globalization.CultureInfo.CurrentCulture);
+            TextRenderer.DrawText(
+                e.Graphics,
+                rowNumber,
+                dataGridView1.RowHeadersDefaultCellStyle.Font ?? dataGridView1.Font,
+                headerBounds,
+                dataGridView1.RowHeadersDefaultCellStyle.ForeColor.IsEmpty
+                    ? dataGridView1.ForeColor
+                    : dataGridView1.RowHeadersDefaultCellStyle.ForeColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+
+        private void FeatureApplyLayoutAfterShown(object? sender, EventArgs e)
+        {
+            if (_featureBrowseSplit == null || _featureBrowseSplit.IsDisposed)
+                return;
+
+            int width = _featureBrowseSplit.ClientSize.Width;
+            int splitter = _featureBrowseSplit.SplitterWidth;
+            if (width < 2)
+                return;
+
+            int leftMinimum = Math.Min(170, Math.Max(90, width / 3));
+            int rightMinimum = Math.Min(380, Math.Max(150, width - leftMinimum - splitter));
+            if (leftMinimum + rightMinimum + splitter > width)
+            {
+                leftMinimum = Math.Max(80, width / 3);
+                rightMinimum = Math.Max(80, width - leftMinimum - splitter);
+            }
+
+            try
+            {
+                // SplitterDistance defaults to 50px. Move it into a valid range before
+                // raising Panel1MinSize; otherwise WinForms can reject the minima and
+                // leave a nearly invisible left pane.
+                int initialDistance = Math.Clamp(width / 3, 25, Math.Max(25, width - splitter - 25));
+                _featureBrowseSplit.SplitterDistance = initialDistance;
+                _featureBrowseSplit.Panel1MinSize = leftMinimum;
+                _featureBrowseSplit.Panel2MinSize = rightMinimum;
+                int maxLeft = width - rightMinimum - splitter;
+                if (maxLeft >= leftMinimum)
+                    _featureBrowseSplit.SplitterDistance = Math.Clamp(235, leftMinimum, maxLeft);
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                // Small restored windows must still show both panels; relax the minima once.
+                Program.Log(ex);
+                try
+                {
+                    _featureBrowseSplit.Panel1MinSize = 25;
+                    _featureBrowseSplit.Panel2MinSize = 25;
+                    _featureBrowseSplit.SplitterDistance = Math.Clamp(width / 3, 25, Math.Max(25, width - splitter - 25));
+                }
+                catch (ArgumentOutOfRangeException retryException)
+                {
+                    Program.Log(retryException);
+                }
+            }
+
+            dataGridView1.ColumnHeadersVisible = true;
+            dataGridView1.RowHeadersVisible = true;
+            dataGridView1.Invalidate();
         }
 
         private void RestoreFeatureWindowBounds()
@@ -926,6 +1075,10 @@ namespace GodotPCKExplorer.UI
             _featureReloadRequest++;
             _featurePackCancellation?.Cancel();
             _featureFilterCancellation?.Cancel();
+            ReleaseFeatureExternalPckReader();
+
+            _featureReloadPending = false;
+            _featureReloadRequest++;
 
             Rectangle bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             if (bounds.Width > 0 && bounds.Height > 0)
