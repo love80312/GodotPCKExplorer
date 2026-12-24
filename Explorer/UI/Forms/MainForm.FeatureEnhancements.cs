@@ -42,6 +42,7 @@ namespace GodotPCKExplorer.UI
         private CancellationTokenSource? _featureFilterCancellation;
         private readonly SemaphoreSlim _featureBackgroundWorkGate = new(1, 1);
         private SplitContainer? _featureBrowseSplit;
+        private SplitContainer? _featureContentSplit;
         private TreeView? _featureFolderTree;
         private Label? _featureBreadcrumb;
 
@@ -79,7 +80,7 @@ namespace GodotPCKExplorer.UI
 
         private void InitializeFeatureBrowser()
         {
-            Control? host = RemoveEnhancedPreviewPanel();
+            Control? host = DetachEnhancedPreviewPanel();
             if (host == null)
             {
                 Program.Log("無法初始化目錄瀏覽器：找不到主清單容器。");
@@ -126,6 +127,17 @@ namespace GodotPCKExplorer.UI
                 BackColor = SystemColors.Control
             };
 
+            _featureContentSplit = new SplitContainer
+            {
+                Name = "featureContentSplit",
+                Dock = DockStyle.Fill,
+                Orientation = Orientation.Horizontal,
+                BorderStyle = BorderStyle.FixedSingle,
+                SplitterWidth = 5,
+                FixedPanel = FixedPanel.Panel2,
+                TabStop = false
+            };
+
             dataGridView1.Dock = DockStyle.Fill;
             dataGridView1.ColumnHeadersVisible = true;
             dataGridView1.RowHeadersVisible = true;
@@ -156,9 +168,21 @@ namespace GodotPCKExplorer.UI
             dataGridView1.CellFormatting += FeatureGrid_CellFormatting;
             dataGridView1.CellToolTipTextNeeded += FeatureGrid_CellToolTipTextNeeded;
             dataGridView1.RowPostPaint += FeatureGrid_RowPostPaint;
+            foreach (DataGridViewColumn column in dataGridView1.Columns)
+                column.SortMode = DataGridViewColumnSortMode.Programmatic;
 
             _featureBrowseSplit.Panel1.Controls.Add(_featureFolderTree);
-            _featureBrowseSplit.Panel2.Controls.Add(dataGridView1);
+            _featureBrowseSplit.Panel2.Controls.Add(_featureContentSplit);
+            _featureContentSplit.Panel1.Controls.Add(dataGridView1);
+            if (_enhancedPreviewTabs != null)
+                _featureContentSplit.Panel2.Controls.Add(_enhancedPreviewTabs);
+            else
+                _featureContentSplit.Panel2.Controls.Add(new Label
+                {
+                    Dock = DockStyle.Fill,
+                    Text = "預覽面板初始化失敗。",
+                    TextAlign = ContentAlignment.MiddleCenter
+                });
 
             // The previous summary label and the new breadcrumb both displayed an
             // "尚未載入 PCK" message. Keep the old label object for legacy helper methods,
@@ -184,64 +208,81 @@ namespace GodotPCKExplorer.UI
             toolStripMenuItem_clearFilter.Click -= toolStripMenuItem_clearFilter_Click;
             toolStripMenuItem_clearFilter.Click += FeatureClearFilter;
             tsmi_match_case_filter.Click -= tsmi_match_case_filter_Click;
+            tsmi_match_case_filter.CheckOnClick = true;
             tsmi_match_case_filter.Click += FeatureToggleMatchCase;
+            UpdateFeatureMatchCaseButtonState();
             searchText.KeyDown -= searchText_KeyDown;
             searchText.KeyDown += FeatureSearchText_KeyDown;
-            searchText.CueBanner = "篩選（*、?；! 排除；以 ; 分隔）";
-            searchText.ToolTipText = "支援 *、? 萬用字元；以 ! 開頭代表排除；多個條件以分號分隔。按 Enter 套用。";
+            searchText.CueBanner = "篩選：*.png;*.webp;!backup";
+            searchText.ToolTipText =
+                "篩選語法（比對完整路徑）：\r\n" +
+                "* 代表任意長度字元；? 代表單一字元。\r\n" +
+                "沒有 * 或 ? 時，自動視為包含搜尋，例如 player = *player*。\r\n" +
+                "以分號 ; 分隔多個條件；正向條件採 OR，例如 *.png;*.webp。\r\n" +
+                "每個條件開頭加 ! 代表排除，例如 !*.import 或 !backup。\r\n" +
+                "排除條件優先；只有排除條件時，顯示其餘未被排除的檔案。\r\n" +
+                "空格不代表分隔，也不會執行 AND；不支援逗號分隔或一般正規表示式。按 Enter 或「篩選」套用。";
 
             dataGridView1.ColumnHeaderMouseClick -= dataGridView1_ColumnHeaderMouseClick;
             dataGridView1.ColumnHeaderMouseClick += FeatureGrid_ColumnHeaderMouseClick;
+            UpdateFeatureSortGlyphs();
+
+            var previewToggleItem = new ToolStripMenuItem("顯示預覽面板")
+            {
+                CheckOnClick = true,
+                Checked = true,
+                ToolTipText = "顯示或隱藏下方的預覽、Hex、項目資訊與 PCK 資訊面板。"
+            };
+            previewToggleItem.CheckedChanged += (_, _) =>
+            {
+                if (_featureContentSplit != null && !_featureContentSplit.IsDisposed)
+                    _featureContentSplit.Panel2Collapsed = !previewToggleItem.Checked;
+            };
+            integrationToolStripMenuItem.DropDownItems.Insert(0, new ToolStripSeparator());
+            integrationToolStripMenuItem.DropDownItems.Insert(0, previewToggleItem);
 
             var extractContextItem = new ToolStripMenuItem("解壓選取項目...");
             extractContextItem.Click += (_, _) => extractFileToolStripMenuItem_Click(this, EventArgs.Empty);
             cms_table_row.Items.Insert(0, new ToolStripSeparator());
             cms_table_row.Items.Insert(0, extractContextItem);
 
-            ReplaceLegacyDragDropHandlers(host);
+            ReplaceLegacyDragDropHandlers();
         }
 
-        private Control? RemoveEnhancedPreviewPanel()
+        private Control? DetachEnhancedPreviewPanel()
         {
             if (_enhancedMainSplit == null)
                 return null;
 
-            var oldSplit = _enhancedMainSplit;
-            var host = oldSplit.Parent;
+            SplitContainer oldSplit = _enhancedMainSplit;
+            Control? host = oldSplit.Parent;
 
-            ClearEnhancedPreviewImage();
-            ClearEnhancedPreviewEncryptionKey();
-            dataGridView1.SelectionChanged -= EnhancedDataGridView_SelectionChanged;
-
-            // Detach the virtual grid before disposing the old preview container.
+            // Keep the existing preview tabs and their selection-change handler alive.
+            // Only reparent the controls; disposing the old split must not dispose its children.
             oldSplit.Panel1.Controls.Remove(dataGridView1);
+            if (_enhancedPreviewTabs != null)
+                oldSplit.Panel2.Controls.Remove(_enhancedPreviewTabs);
             if (host != null)
                 host.Controls.Remove(oldSplit);
             oldSplit.Dispose();
-
             _enhancedMainSplit = null;
-            _enhancedPreviewTabs = null;
-            _enhancedPreviewTab = null;
-            _enhancedHexTab = null;
-            _enhancedFileInfoTab = null;
-            _enhancedPackInfoTab = null;
-            _enhancedPictureBox = null;
-            _enhancedTextPreview = null;
-            _enhancedHexPreview = null;
-            _enhancedPreviewPlaceholder = null;
-            _enhancedFileInfoList = null;
-            _enhancedPackInfoList = null;
+
+            if (_enhancedPackSummary != null)
+            {
+                host?.Controls.Remove(_enhancedPackSummary);
+                _enhancedPackSummary.Visible = false;
+            }
+
             return host;
         }
 
-        private void ReplaceLegacyDragDropHandlers(Control host)
+        private void ReplaceLegacyDragDropHandlers()
         {
             RemoveLegacyDragDropHandlersRecursively(this);
-
-            AllowDrop = true;
-            DragEnter += FeatureDragEnter;
-            DragDrop += FeatureDragDrop;
-            AttachFeatureDragDropHandlersRecursively(host);
+            // WinForms drag events do not bubble from child controls to the Form.
+            // Register on every visible control so dropping on the tree, grid, preview,
+            // toolbar area, or empty form content reaches the same path opener.
+            AttachFeatureDragDropHandlersRecursively(this);
         }
 
         private void AttachFeatureDragDropHandlersRecursively(Control parent)
@@ -279,10 +320,11 @@ namespace GodotPCKExplorer.UI
             string extension = Path.GetExtension(files[0]);
             bool accepted = extension.Equals(".pck", StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".bin", StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(".apk", StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(".aab", StringComparison.OrdinalIgnoreCase) ||
-                extension.Equals(".sparsepck", StringComparison.OrdinalIgnoreCase) ||
-                extension.Equals(".bin", StringComparison.OrdinalIgnoreCase);
+                extension.Equals(".sparsepck", StringComparison.OrdinalIgnoreCase);
 
             // DragEnter performs no file I/O. The PCK reader validates the actual contents only
             // after drop, on its existing worker thread; this avoids blocking the shell's drag loop.
@@ -309,6 +351,7 @@ namespace GodotPCKExplorer.UI
                 return;
             }
 
+            Program.Log($"收到檔案拖放：{files[0]}");
             OpenFeaturePath(files[0]);
         }
 
@@ -385,6 +428,7 @@ namespace GodotPCKExplorer.UI
             _featureCurrentFolder = new FeatureFolder("", "", true);
             _featureDisplayedFolder = _featureCurrentFolder;
             _featureHasActiveFilter = false;
+            UpdateFeatureSortGlyphs();
             if (!string.IsNullOrEmpty(searchText.Text))
                 searchText.Text = string.Empty;
 
@@ -668,10 +712,21 @@ namespace GodotPCKExplorer.UI
 
         private void FeatureToggleMatchCase(object? sender, EventArgs e)
         {
-            GUIConfig.Instance.MainFormMatchCaseFilter = !GUIConfig.Instance.MainFormMatchCaseFilter;
+            GUIConfig.Instance.MainFormMatchCaseFilter = tsmi_match_case_filter.Checked;
             GUIConfig.Instance.Save();
-            UpdateMatchCaseFilterButton();
+            UpdateFeatureMatchCaseButtonState();
             _ = ApplyFeatureFilterAsync();
+        }
+
+        private void UpdateFeatureMatchCaseButtonState()
+        {
+            bool matchCase = GUIConfig.Instance.MainFormMatchCaseFilter;
+            tsmi_match_case_filter.Checked = matchCase;
+            tsmi_match_case_filter.ToolTipText = matchCase
+                ? "目前：區分大小寫。按一下切換為不區分大小寫。"
+                : "目前：不區分大小寫。按一下切換為區分大小寫。";
+            tsmi_match_case_filter.AccessibleName = matchCase ? "區分大小寫" : "不區分大小寫";
+            UpdateMatchCaseFilterButton();
         }
 
         private void FeatureSearchText_KeyDown(object? sender, KeyEventArgs e)
@@ -733,6 +788,8 @@ namespace GodotPCKExplorer.UI
             catch (ArgumentException ex)
             {
                 Program.Log(ex);
+                if (!IsDisposed)
+                    Program.ShowMessage($"篩選條件無法解析。\r\n{ex.Message}", "篩選條件錯誤", MessageType.Warning);
                 if (ReferenceEquals(_featureFilterCancellation, cancellation))
                     _featureFilterCancellation = null;
                 cancellation.Dispose();
@@ -781,6 +838,7 @@ namespace GodotPCKExplorer.UI
 
                 visibleFiles = result;
                 _featureDisplayedFolder = folder;
+                UpdateFeatureSortGlyphs();
                 _featureHasActiveFilter = hasFilter;
                 ApplyVisibleFilesToGrid();
                 extractFilteredToolStripMenuItem.Enabled = hasFilter;
@@ -900,7 +958,7 @@ namespace GodotPCKExplorer.UI
 
         private void FeatureGrid_ColumnHeaderMouseClick(object? sender, DataGridViewCellMouseEventArgs e)
         {
-            if (e.ColumnIndex < 0 || e.ColumnIndex >= dataGridView1.Columns.Count || _featureAllFiles.Count < 2)
+            if (e.ColumnIndex < 0 || e.ColumnIndex >= dataGridView1.Columns.Count || visibleFiles.Count < 2)
                 return;
 
             if (virtualSortColumn == e.ColumnIndex)
@@ -911,7 +969,93 @@ namespace GodotPCKExplorer.UI
                 virtualSortAscending = true;
             }
 
-            _ = ApplyFeatureFilterAsync();
+            UpdateFeatureSortGlyphs();
+            _ = SortFeatureVisibleFilesAsync();
+        }
+
+        private async Task SortFeatureVisibleFilesAsync()
+        {
+            if (IsDisposed || visibleFiles.Count < 2)
+                return;
+
+            _featureFilterCancellation?.Cancel();
+            var cancellation = new CancellationTokenSource();
+            _featureFilterCancellation = cancellation;
+            CancellationToken token = cancellation.Token;
+            int generation = ++_featureFilterGeneration;
+            List<PCKReaderFile> source = visibleFiles;
+            bool sourceIsArchiveSnapshot = ReferenceEquals(source, _featureAllFiles);
+            int sortColumn = virtualSortColumn;
+            bool sortAscending = virtualSortAscending;
+
+            List<PCKReaderFile> target;
+            try
+            {
+                if (source.Count >= FeatureBackgroundThreshold)
+                {
+                    // Wait before allocating. Both the reference-list copy and sort run
+                    // off the UI thread, and the grid keeps reading the old stable list.
+                    await _featureBackgroundWorkGate.WaitAsync(token);
+                    try
+                    {
+                        target = await Task.Run(() =>
+                        {
+                            token.ThrowIfCancellationRequested();
+                            var copy = new List<PCKReaderFile>(source);
+                            SortFeatureFiles(copy, sortColumn, sortAscending);
+                            token.ThrowIfCancellationRequested();
+                            return copy;
+                        }, token);
+                    }
+                    finally
+                    {
+                        _featureBackgroundWorkGate.Release();
+                    }
+                }
+                else
+                {
+                    token.ThrowIfCancellationRequested();
+                    // Preserve the archive snapshot: it is also used by lazy folder scans.
+                    target = sourceIsArchiveSnapshot ? new List<PCKReaderFile>(source) : source;
+                    SortFeatureFiles(target, sortColumn, sortAscending);
+                }
+
+                if (IsDisposed || token.IsCancellationRequested || generation != _featureFilterGeneration ||
+                    !ReferenceEquals(visibleFiles, source))
+                    return;
+
+                visibleFiles = target;
+                ApplyVisibleFilesToGrid();
+                UpdateFeatureSortGlyphs();
+                UpdateStatuStrip();
+            }
+            catch (OperationCanceledException)
+            {
+                // A newer filter, folder selection, or sort request superseded this operation.
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                if (!IsDisposed && generation == _featureFilterGeneration)
+                    Program.ShowMessage($"排序檔案清單時發生錯誤。\r\n{ex.Message}", "排序失敗", MessageType.Error);
+            }
+            finally
+            {
+                if (ReferenceEquals(_featureFilterCancellation, cancellation))
+                    _featureFilterCancellation = null;
+                cancellation.Dispose();
+            }
+        }
+
+        private void UpdateFeatureSortGlyphs()
+        {
+            foreach (DataGridViewColumn column in dataGridView1.Columns)
+            {
+                column.SortMode = DataGridViewColumnSortMode.Programmatic;
+                column.HeaderCell.SortGlyphDirection = column.Index == virtualSortColumn
+                    ? (virtualSortAscending ? SortOrder.Ascending : SortOrder.Descending)
+                    : SortOrder.None;
+            }
         }
 
         private void FeatureGrid_CellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
@@ -1025,9 +1169,59 @@ namespace GodotPCKExplorer.UI
                 }
             }
 
+            ConfigureFeatureContentSplit();
             dataGridView1.ColumnHeadersVisible = true;
             dataGridView1.RowHeadersVisible = true;
             dataGridView1.Invalidate();
+        }
+
+        private void ConfigureFeatureContentSplit()
+        {
+            SplitContainer? split = _featureContentSplit;
+            if (split == null || split.IsDisposed)
+                return;
+
+            int height = split.ClientSize.Height;
+            int splitter = split.SplitterWidth;
+            if (height <= splitter + 2)
+                return;
+
+            int minimumList = 160;
+            int minimumPreview = 110;
+            int available = height - splitter;
+            try
+            {
+                if (available >= minimumList + minimumPreview)
+                {
+                    int initialDistance = Math.Clamp((int)(available * 0.66), 25, available - 25);
+                    split.SplitterDistance = initialDistance;
+                    split.Panel1MinSize = minimumList;
+                    split.Panel2MinSize = minimumPreview;
+                    int maxList = available - minimumPreview;
+                    if (maxList >= minimumList)
+                        split.SplitterDistance = Math.Clamp(initialDistance, minimumList, maxList);
+                }
+                else
+                {
+                    split.Panel1MinSize = 25;
+                    split.Panel2MinSize = 25;
+                    split.SplitterDistance = Math.Clamp(available * 2 / 3, 25, Math.Max(25, available - 25));
+                }
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                Program.Log(ex);
+                try
+                {
+                    split.Panel1MinSize = 25;
+                    split.Panel2MinSize = 25;
+                    split.SplitterDistance = Math.Clamp(available / 2, 25, Math.Max(25, available - 25));
+                }
+                catch (ArgumentOutOfRangeException retryException)
+                {
+                    Program.Log(retryException);
+                }
+            }
         }
 
         private void RestoreFeatureWindowBounds()

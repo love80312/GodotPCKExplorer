@@ -40,6 +40,7 @@ namespace GodotPCKExplorer.UI
         {
             string extension = Path.GetExtension(path);
             return extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(".bin", StringComparison.OrdinalIgnoreCase);
         }
 
@@ -51,10 +52,16 @@ namespace GodotPCKExplorer.UI
                 return;
             }
 
-            if (IsWindowsExecutableCandidate(path) && TryLocateWindowsPckSection(path, out long sectionOffset, out long sectionLength))
+            if (IsWindowsExecutableCandidate(path))
             {
-                OpenExecutablePckSection(path, sectionOffset, sectionLength, encryptionKey);
-                return;
+                if (TryLocateWindowsPckSection(path, out long sectionOffset, out long sectionLength, out string probeMessage))
+                {
+                    Program.Log($"已找到 Windows PE PCK 區段：offset=0x{sectionOffset:X}, length={sectionLength:N0} bytes。");
+                    OpenExecutablePckSection(path, sectionOffset, sectionLength, encryptionKey);
+                    return;
+                }
+
+                Program.Log($"未找到可用的 PE pck 區段：{probeMessage}；改由原始 PCKReader 嘗試標準尾端封裝格式。");
             }
 
             // Standalone PCKs and executable files using the legacy end-of-file footer
@@ -62,51 +69,84 @@ namespace GodotPCKExplorer.UI
             OpenFile(path, encryptionKey);
         }
 
-        private static bool TryLocateWindowsPckSection(string path, out long pckOffset, out long pckLength)
+        private static bool TryLocateWindowsPckSection(string path, out long pckOffset, out long pckLength, out string diagnostic)
         {
             pckOffset = 0;
             pckLength = 0;
+            diagnostic = "未提供診斷資訊。";
 
             try
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
                 if (stream.Length < 0x40)
+                {
+                    diagnostic = "檔案太短，不可能包含完整的 DOS 標頭。";
                     return false;
+                }
 
                 Span<byte> buffer = stackalloc byte[8];
+                stream.Position = 0;
+                if (!ReadExactly(stream, buffer[..2]) || buffer[0] != (byte)'M' || buffer[1] != (byte)'Z')
+                {
+                    diagnostic = "檔案不含有效的 DOS MZ 標頭。";
+                    return false;
+                }
+
                 stream.Position = 0x3C;
                 if (!ReadExactly(stream, buffer[..4]))
+                {
+                    diagnostic = "無法讀取 DOS e_lfanew 欄位。";
                     return false;
+                }
                 uint peOffset = BinaryPrimitives.ReadUInt32LittleEndian(buffer[..4]);
                 if (peOffset > stream.Length - 24)
+                {
+                    diagnostic = "PE 標頭偏移超出檔案範圍。";
                     return false;
+                }
 
                 stream.Position = peOffset;
                 if (!ReadExactly(stream, buffer[..4]) || BinaryPrimitives.ReadUInt32LittleEndian(buffer[..4]) != 0x00004550)
+                {
+                    diagnostic = "DOS 標頭指向的位置沒有 PE\0\0 簽章。";
                     return false;
+                }
 
                 long coffHeader = peOffset + 4L;
                 stream.Position = coffHeader + 2;
                 if (!ReadExactly(stream, buffer[..2]))
+                {
+                    diagnostic = "無法讀取 PE 區段數量。";
                     return false;
+                }
                 ushort sectionCount = BinaryPrimitives.ReadUInt16LittleEndian(buffer[..2]);
 
                 stream.Position = coffHeader + 16;
                 if (!ReadExactly(stream, buffer[..2]))
+                {
+                    diagnostic = "無法讀取 PE Optional Header 大小。";
                     return false;
+                }
                 ushort optionalHeaderSize = BinaryPrimitives.ReadUInt16LittleEndian(buffer[..2]);
 
                 long sectionTable = checked(coffHeader + 20L + optionalHeaderSize);
                 if (sectionCount == 0 || sectionCount > 4096 || sectionTable > stream.Length ||
                     (long)sectionCount * 40L > stream.Length - sectionTable)
+                {
+                    diagnostic = "PE 區段表格的數量或範圍不合理。";
                     return false;
+                }
 
                 for (int i = 0; i < sectionCount; i++)
                 {
                     long header = sectionTable + i * 40L;
                     stream.Position = header;
                     if (!ReadExactly(stream, buffer))
+                    {
+                        diagnostic = $"無法完整讀取第 {i + 1} 個 PE 區段標頭。";
                         return false;
+                    }
 
                     // Match the exact PE section name used by Godot's Windows loader:
                     // "pck" followed by a NUL terminator, not "pck_data" or similar.
@@ -116,37 +156,86 @@ namespace GodotPCKExplorer.UI
 
                     stream.Position = header + 16;
                     if (!ReadExactly(stream, buffer))
+                    {
+                        diagnostic = "無法讀取 pck 區段的 raw size／raw pointer。";
                         return false;
+                    }
                     uint rawSize = BinaryPrimitives.ReadUInt32LittleEndian(buffer[..4]);
                     uint rawPointer = BinaryPrimitives.ReadUInt32LittleEndian(buffer[4..8]);
                     long sectionStart = rawPointer;
                     long sectionEnd = checked(sectionStart + rawSize);
-                    if (rawSize < 4 || sectionStart < 0 || sectionEnd > stream.Length)
+                    if (rawSize < 4 || sectionEnd > stream.Length)
+                    {
+                        diagnostic = "pck 區段的原始資料範圍超出 EXE 檔案。";
                         return false;
+                    }
 
                     // Godot permits up to seven bytes of alignment before PACK_HEADER_MAGIC.
                     for (int alignment = 0; alignment < 8 && sectionStart + alignment + 4 <= sectionEnd; alignment++)
                     {
                         stream.Position = sectionStart + alignment;
                         if (!ReadExactly(stream, buffer[..4]))
+                        {
+                            diagnostic = "讀取 pck 區段中的 GDPC 標頭時發生截斷。";
                             return false;
+                        }
                         if (BinaryPrimitives.ReadUInt32LittleEndian(buffer[..4]) != 0x43504447)
                             continue;
 
                         pckOffset = sectionStart + alignment;
-                        pckLength = sectionEnd - pckOffset;
+                        long availableLength = sectionEnd - pckOffset;
+                        pckLength = availableLength;
+
+                        // GDRE checks the section footer at raw-section-end - 12:
+                        // [uint64 actual PCK byte count][GDPC]. When present, use
+                        // that exact count so PE alignment padding is not exposed as PCK data.
+                        if (availableLength >= 12)
+                        {
+                            stream.Position = sectionEnd - 4;
+                            if (!ReadExactly(stream, buffer[..4]))
+                            {
+                                diagnostic = "無法讀取 pck 區段尾端的 GDPC 簽章。";
+                                return false;
+                            }
+
+                            if (BinaryPrimitives.ReadUInt32LittleEndian(buffer[..4]) == 0x43504447)
+                            {
+                                stream.Position = sectionEnd - 12;
+                                if (!ReadExactly(stream, buffer))
+                                {
+                                    diagnostic = "無法讀取 pck 區段尾端的封裝長度。";
+                                    return false;
+                                }
+
+                                ulong storedPackLength = BinaryPrimitives.ReadUInt64LittleEndian(buffer);
+                                if (storedPackLength < 20 || storedPackLength > (ulong)(availableLength - 12) ||
+                                    storedPackLength > long.MaxValue)
+                                {
+                                    diagnostic = "pck 區段尾端的封裝長度不合理或超出區段範圍。";
+                                    return false;
+                                }
+
+                                pckLength = (long)storedPackLength;
+                            }
+                        }
+
+                        diagnostic = "已找到並驗證 PE pck 區段。";
                         return true;
                     }
 
+                    diagnostic = "找到 PE pck 區段，但前 8 個對齊位置均沒有 GDPC 標頭。";
                     return false;
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
                 ArgumentOutOfRangeException or OverflowException)
             {
+                diagnostic = $"讀取 PE pck 區段時發生錯誤：{ex.Message}";
                 Program.Log(ex);
             }
 
+            if (diagnostic == "未提供診斷資訊。")
+                diagnostic = "PE 區段表格中沒有名稱為 pck 的區段。";
             return false;
         }
 
@@ -187,6 +276,8 @@ namespace GodotPCKExplorer.UI
                 return null;
 
             long absoluteFileBase = BinaryPrimitives.ReadInt64LittleEndian(header.Slice(24, 8));
+            if (absoluteFileBase == 0)
+                return null;
             if (absoluteFileBase < sectionOffset)
                 throw new InvalidDataException("嵌入式 PCK 的絕對檔案基底位址早於 PE pck 區段。");
 
@@ -355,7 +446,8 @@ namespace GodotPCKExplorer.UI
                 {
                     try
                     {
-                        var fileStream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        var fileStream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                            FileShare.ReadWrite | FileShare.Delete);
                         FeaturePckSectionStream sectionStream;
                         try
                         {
@@ -489,7 +581,10 @@ namespace GodotPCKExplorer.UI
                     ReloadFeatureBrowserForCurrentPack();
 
                     if (!loadCancelled && !encryptionDialogCancelled && !workerThrew && !IsDisposed)
-                        Program.ShowMessage("此 Windows EXE 的 pck 區段已找到，但不是可讀取的 Godot PCK。", "EXE PCK 讀取失敗", MessageType.Error);
+                        Program.ShowMessage(
+                            $"已找到 PE pck 區段，但 PCKReader 無法解析其內容。\r\n區段偏移：0x{sectionOffset:X}\r\n可讀長度：{sectionLength:N0} bytes\r\n請保留主控台記錄以判斷標頭、索引或版本問題。",
+                            "EXE PCK 讀取失敗",
+                            MessageType.Error);
                 }
             }
             catch (Exception ex)
