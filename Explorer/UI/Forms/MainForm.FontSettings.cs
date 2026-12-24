@@ -104,7 +104,8 @@ namespace GodotPCKExplorer.UI
             }
             catch (Exception ex) when (ex is ArgumentException or System.IO.FileNotFoundException)
             {
-                string fallbackFamily = SystemFonts.MessageBoxFont.FontFamily.Name;
+                Font fallbackFont = SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont;
+                string fallbackFamily = fallbackFont.FontFamily.Name;
                 Program.Log($"無法載入字型「{familyName}」，改用系統預設字型「{fallbackFamily}」。\r\n{ex.Message}");
                 newFont = new Font(fallbackFamily, size, style, GraphicsUnit.Point);
                 config.MainFormUiFontName = fallbackFamily;
@@ -199,7 +200,7 @@ namespace GodotPCKExplorer.UI
             if (_featureUiFont == null)
                 return;
 
-            string text = toolTip1.GetToolTip(e.AssociatedControl);
+            string text = toolTip1.GetToolTip(e.AssociatedControl) ?? string.Empty;
             Size measured = TextRenderer.MeasureText(
                 text,
                 _featureUiFont,

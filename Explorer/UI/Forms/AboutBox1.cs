@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Reflection;
 
 namespace GodotPCKExplorer.UI
@@ -34,7 +34,15 @@ namespace GodotPCKExplorer.UI
                         return titleAttribute.Title;
                     }
                 }
-                return System.IO.Path.GetFileNameWithoutExtension(Assembly.GetExecutingAssembly().Location);
+                string? processPath = Environment.ProcessPath;
+                if (!string.IsNullOrWhiteSpace(processPath))
+                    return System.IO.Path.GetFileNameWithoutExtension(processPath);
+
+                string[] commandLine = Environment.GetCommandLineArgs();
+                if (commandLine.Length > 0 && !string.IsNullOrWhiteSpace(commandLine[0]))
+                    return System.IO.Path.GetFileNameWithoutExtension(commandLine[0]);
+
+                return "GodotPCKExplorer";
             }
         }
 

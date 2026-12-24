@@ -582,7 +582,7 @@ namespace GodotPCKExplorer
                 catch (Exception ex)
                 {
                     progress?.ShowMessage("無法建立檔案備份：\n" + ex.Message, "錯誤", MessageType.Error);
-                    progress?.Log(ex.StackTrace);
+                    progress?.Log(ex.ToString());
                     return false;
                 }
             }
@@ -605,7 +605,7 @@ namespace GodotPCKExplorer
                     catch (Exception ex)
                     {
                         progress?.Log("[錯誤] 無法還原備份檔案。\n" + ex.Message);
-                        progress?.Log(ex.StackTrace);
+                        progress?.Log(ex.ToString());
                     }
                 }
             }
@@ -798,7 +798,7 @@ namespace GodotPCKExplorer
                 {
                     pckReader.Close();
                     progress?.ShowMessage("無法建立檔案備份：\n" + ex.Message, "錯誤", MessageType.Error);
-                    progress?.Log(ex.StackTrace);
+                    progress?.Log(ex.ToString());
                     return false;
                 }
 
@@ -820,7 +820,7 @@ namespace GodotPCKExplorer
                         catch (Exception ex)
                         {
                             progress?.Log("[錯誤] 無法還原備份檔案。\n" + ex.Message);
-                            progress?.Log(ex.StackTrace);
+                            progress?.Log(ex.ToString());
                         }
 
                         return false;

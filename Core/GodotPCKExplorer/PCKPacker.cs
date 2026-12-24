@@ -451,7 +451,11 @@ namespace GodotPCKExplorer
                             }
                             else
                             {
-                                index_writer.Write(file.MD5);
+                                byte[] md5 = file.MD5
+                                    ?? throw new InvalidDataException($"檔案「{file.Path}」尚未計算 MD5，無法寫入 PCK 索引。");
+                                if (md5.Length != 16)
+                                    throw new InvalidDataException($"檔案「{file.Path}」的 MD5 長度錯誤：{md5.Length}。");
+                                index_writer.Write(md5);
 
                                 int flags = 0;
                                 if (file.IsEncrypted)

@@ -47,14 +47,19 @@ namespace NativeLibraryLoader
 
         private string GetUserDirectory()
         {
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                return Environment.GetEnvironmentVariable("USERPROFILE");
-            }
-            else
-            {
-                return Environment.GetEnvironmentVariable("HOME");
-            }
+            string userDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(userDirectory))
+                return userDirectory;
+
+            // Keep the loader operational in unusual container/service environments
+            // where the platform profile directory is not populated.
+            string? environmentDirectory = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                ? Environment.GetEnvironmentVariable("USERPROFILE")
+                : Environment.GetEnvironmentVariable("HOME");
+
+            return !string.IsNullOrWhiteSpace(environmentDirectory)
+                ? environmentDirectory
+                : AppContext.BaseDirectory;
         }
     }
 }

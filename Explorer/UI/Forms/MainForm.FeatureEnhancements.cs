@@ -65,7 +65,11 @@ namespace GodotPCKExplorer.UI
             // Route all primary UI entry points through the PE-section-aware opener.
             openFileToolStripMenuItem.Click -= openFileToolStripMenuItem_Click;
             openFileToolStripMenuItem.Click += FeatureOpenFileDialog_Click;
-            Shown -= ExplorerMainForm_Shown;
+            if (Delegate.CreateDelegate(typeof(EventHandler), this, "ExplorerMainForm_Shown",
+                    ignoreCase: false, throwOnBindFailure: false) is EventHandler legacyShownHandler)
+            {
+                Shown -= legacyShownHandler;
+            }
             Shown += FeatureApplyLayoutAfterShown;
             Shown += FeatureExplorerMainForm_Shown;
             closeFileToolStripMenuItem.Click += FeatureReleaseExternalReaderAfterClose;
@@ -145,27 +149,43 @@ namespace GodotPCKExplorer.UI
             dataGridView1.RowHeadersVisible = true;
             dataGridView1.RowHeadersWidth = 56;
             dataGridView1.RowHeadersWidthSizeMode = DataGridViewRowHeadersWidthSizeMode.DisableResizing;
-            dataGridView1.ColumnHeadersHeight = Math.Max(dataGridView1.ColumnHeadersHeight, 30);
-            dataGridView1.RowTemplate.Height = Math.Max(dataGridView1.RowTemplate.Height, 24);
+            dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
+            dataGridView1.ColumnHeadersHeight = Math.Max(dataGridView1.ColumnHeadersHeight, 38);
+            dataGridView1.RowTemplate.Height = Math.Max(dataGridView1.RowTemplate.Height, 26);
             dataGridView1.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+
+            // Keep sortable header text visible at the default window size.
+            // Only the path column absorbs remaining width; metadata columns never
+            // collapse to a few pixels when the form is resized.
             if (dataGridView1.Columns["path"] is DataGridViewColumn pathColumn)
             {
                 pathColumn.HeaderText = "名稱／相對路徑";
                 pathColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-                pathColumn.FillWeight = 68F;
-                pathColumn.MinimumWidth = 180;
+                pathColumn.MinimumWidth = 230;
             }
             if (dataGridView1.Columns["offset"] is DataGridViewColumn offsetColumn)
             {
-                offsetColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-                offsetColumn.FillWeight = 18F;
-                offsetColumn.MinimumWidth = 95;
+                offsetColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+                offsetColumn.MinimumWidth = 142;
+                offsetColumn.Width = 142;
             }
             if (dataGridView1.Columns["size"] is DataGridViewColumn sizeColumn)
             {
-                sizeColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-                sizeColumn.FillWeight = 14F;
-                sizeColumn.MinimumWidth = 82;
+                sizeColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+                sizeColumn.MinimumWidth = 108;
+                sizeColumn.Width = 108;
+            }
+            if (dataGridView1.Columns["encrypted"] is DataGridViewColumn encryptedColumn)
+            {
+                encryptedColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+                encryptedColumn.MinimumWidth = 88;
+                encryptedColumn.Width = 88;
+            }
+            if (dataGridView1.Columns["removal"] is DataGridViewColumn removalColumn)
+            {
+                removalColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+                removalColumn.MinimumWidth = 112;
+                removalColumn.Width = 112;
             }
             dataGridView1.CellFormatting += FeatureGrid_CellFormatting;
             dataGridView1.CellToolTipTextNeeded += FeatureGrid_CellToolTipTextNeeded;
@@ -207,7 +227,11 @@ namespace GodotPCKExplorer.UI
             // grammar. The parser still treats all user input as escaped wildcard text.
             toolStripMenuItem_filterButton.Click -= toolStripMenuItem_filter_Click;
             toolStripMenuItem_filterButton.Click += FeatureFilterRequested;
-            toolStripMenuItem_clearFilter.Click -= toolStripMenuItem_clearFilter_Click;
+            if (Delegate.CreateDelegate(typeof(EventHandler), this, "toolStripMenuItem_clearFilter_Click",
+                    ignoreCase: false, throwOnBindFailure: false) is EventHandler legacyClearFilterHandler)
+            {
+                toolStripMenuItem_clearFilter.Click -= legacyClearFilterHandler;
+            }
             toolStripMenuItem_clearFilter.Click += FeatureClearFilter;
             tsmi_match_case_filter.Click -= tsmi_match_case_filter_Click;
             tsmi_match_case_filter.CheckOnClick = true;
@@ -387,7 +411,7 @@ namespace GodotPCKExplorer.UI
             // A title change can be followed by a modal loading dialog. If its queued callback
             // ran while loading, keep the request pending and retry when the final status arrives.
             if (_featureIsClosing || _featureSuppressPackEvents || !_featureReloadPending ||
-                tssl_version_and_stats.Text.StartsWith("正在載入", StringComparison.Ordinal))
+                (tssl_version_and_stats.Text?.StartsWith("正在載入", StringComparison.Ordinal) ?? false))
                 return;
 
             QueueFeatureBrowserReload();
@@ -404,7 +428,7 @@ namespace GodotPCKExplorer.UI
                 BeginInvoke(new Action(() =>
                 {
                     if (IsDisposed || _featureIsClosing || request != _featureReloadRequest ||
-                        tssl_version_and_stats.Text.StartsWith("正在載入", StringComparison.Ordinal))
+                        (tssl_version_and_stats.Text?.StartsWith("正在載入", StringComparison.Ordinal) ?? false))
                         return;
                     _featureReloadPending = false;
                     ReloadFeatureBrowserForCurrentPack();
@@ -485,12 +509,13 @@ namespace GodotPCKExplorer.UI
 
         private async void FeatureFolderTree_AfterExpand(object? sender, TreeViewEventArgs e)
         {
-            if (e.Node.Tag is not FeatureFolder folder || e.Node.Nodes.Count != 1 ||
-                !ReferenceEquals(e.Node.Nodes[0].Tag, FeatureLazyNodeTag))
+            TreeNode? node = e.Node;
+            if (node == null || node.Tag is not FeatureFolder folder || node.Nodes.Count != 1 ||
+                !ReferenceEquals(node.Nodes[0].Tag, FeatureLazyNodeTag))
                 return;
 
-            e.Node.Nodes[0].Text = "載入中…";
-            e.Node.Nodes[0].Tag = FeatureLoadingNodeTag;
+            node.Nodes[0].Text = "載入中…";
+            node.Nodes[0].Tag = FeatureLoadingNodeTag;
 
             int generation = _featurePackGeneration;
             List<PCKReaderFile> source = _featureAllFiles;
@@ -517,20 +542,20 @@ namespace GodotPCKExplorer.UI
                 }
 
                 if (IsDisposed || generation != _featurePackGeneration ||
-                    _featureFolderTree == null || e.Node.TreeView != _featureFolderTree)
+                    _featureFolderTree == null || node.TreeView != _featureFolderTree)
                     return;
 
-                if (!e.Node.IsExpanded)
+                if (!node.IsExpanded)
                 {
-                    e.Node.Nodes.Clear();
-                    e.Node.Nodes.Add(CreateFeatureLazyNode());
+                    node.Nodes.Clear();
+                    node.Nodes.Add(CreateFeatureLazyNode());
                     return;
                 }
 
                 _featureFolderTree.BeginUpdate();
                 try
                 {
-                    e.Node.Nodes.Clear();
+                    node.Nodes.Clear();
                     foreach (FeatureDirectory child in children)
                     {
                         var childNode = new TreeNode(child.Name)
@@ -539,7 +564,7 @@ namespace GodotPCKExplorer.UI
                         };
                         if (child.HasChildren)
                             childNode.Nodes.Add(CreateFeatureLazyNode());
-                        e.Node.Nodes.Add(childNode);
+                        node.Nodes.Add(childNode);
                     }
                 }
                 finally
@@ -555,10 +580,10 @@ namespace GodotPCKExplorer.UI
             catch (Exception ex)
             {
                 Program.Log(ex);
-                if (!IsDisposed && generation == _featurePackGeneration && e.Node.TreeView == _featureFolderTree)
+                if (!IsDisposed && generation == _featurePackGeneration && node.TreeView == _featureFolderTree)
                 {
-                    e.Node.Nodes.Clear();
-                    e.Node.Nodes.Add(new TreeNode("載入失敗，重新展開重試") { Tag = FeatureLazyNodeTag });
+                    node.Nodes.Clear();
+                    node.Nodes.Add(new TreeNode("載入失敗，重新展開重試") { Tag = FeatureLazyNodeTag });
                 }
             }
         }
@@ -566,16 +591,17 @@ namespace GodotPCKExplorer.UI
 
         private void FeatureFolderTree_AfterCollapse(object? sender, TreeViewEventArgs e)
         {
-            if (_featureFolderTree == null || e.Node.Nodes.Count == 0 ||
-                !e.Node.Nodes.Cast<TreeNode>().Any(node => node.Tag is FeatureFolder))
+            TreeNode? node = e.Node;
+            if (_featureFolderTree == null || node == null || node.Nodes.Count == 0 ||
+                !node.Nodes.Cast<TreeNode>().Any(child => child.Tag is FeatureFolder))
                 return;
 
-            if (IsFeatureTreeDescendant(_featureFolderTree.SelectedNode, e.Node))
-                _featureFolderTree.SelectedNode = e.Node;
+            if (IsFeatureTreeDescendant(_featureFolderTree.SelectedNode, node))
+                _featureFolderTree.SelectedNode = node;
 
             // Drop collapsed child nodes and keep only a lightweight lazy-load marker.
-            e.Node.Nodes.Clear();
-            e.Node.Nodes.Add(CreateFeatureLazyNode());
+            node.Nodes.Clear();
+            node.Nodes.Add(CreateFeatureLazyNode());
         }
 
         private static bool IsFeatureTreeDescendant(TreeNode? node, TreeNode ancestor)
@@ -687,7 +713,8 @@ namespace GodotPCKExplorer.UI
 
         private void FeatureFolderTree_AfterSelect(object? sender, TreeViewEventArgs e)
         {
-            if (e.Node.Tag is not FeatureFolder folder)
+            TreeNode? node = e.Node;
+            if (node == null || node.Tag is not FeatureFolder folder)
                 return;
 
             _featureCurrentFolder = folder;
