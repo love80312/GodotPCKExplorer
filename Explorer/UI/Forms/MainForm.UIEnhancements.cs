@@ -1118,7 +1118,7 @@ namespace GodotPCKExplorer.UI
                 return "Godot 紋理資源";
             if (extension == ".translation")
                 return "Godot Translation 資源";
-            if (extension == ".gdshader" or ".shader")
+            if (extension is ".gdshader" or ".shader")
                 return "Godot Shader 原始碼";
             if (extension == ".godot")
                 return "Godot 專案設定";
