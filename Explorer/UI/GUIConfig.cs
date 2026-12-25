@@ -59,8 +59,8 @@ namespace GodotPCKExplorer.UI
         public bool MainFormMatchCaseFilter { get; set; } = false;
         public bool MainFormShowConsole { get; set; } = false;
         public string SkipVersion { get; set; } = "";
-        public int MainFormWindowWidth { get; set; } = 900;
-        public int MainFormWindowHeight { get; set; } = 620;
+        public int MainFormWindowWidth { get; set; } = 1040;
+        public int MainFormWindowHeight { get; set; } = 700;
         public int MainFormWindowX { get; set; } = int.MinValue;
         public int MainFormWindowY { get; set; } = int.MinValue;
         public bool MainFormWindowMaximized { get; set; } = false;
@@ -87,10 +87,40 @@ namespace GodotPCKExplorer.UI
             }
         }
 
+        private static void MigrateLegacySettingsOnce()
+        {
+            if (File.Exists(SaveFile))
+                return;
+
+            string legacyFile = Path.Combine(GlobalConstants.LegacyAppDataPath, "settings.json");
+            if (!File.Exists(legacyFile))
+                return;
+
+            try
+            {
+                // Copy first and delete only after the portable copy is safely written.
+                // The application never writes to the legacy profile path again.
+                File.Copy(legacyFile, SaveFile, overwrite: false);
+                try
+                {
+                    File.Delete(legacyFile);
+                }
+                catch (Exception cleanupException)
+                {
+                    Program.Log("已將設定搬移至程式資料夾，但無法刪除舊設定檔：" + cleanupException.Message);
+                }
+            }
+            catch (Exception ex)
+            {
+                Program.Log("無法搬移舊設定檔，將使用程式資料夾中的預設設定。" + Environment.NewLine + ex);
+            }
+        }
+
         public static void Load()
         {
             try
             {
+                MigrateLegacySettingsOnce();
                 if (File.Exists(SaveFile))
                     Instance = JsonSerializer.Deserialize<GUIConfig>(File.ReadAllText(SaveFile)) ?? new();
 

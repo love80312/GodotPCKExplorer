@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using GodotPCKExplorer.GlobalShared;
 
 namespace GodotPCKExplorer.UI
 {
@@ -232,8 +233,7 @@ namespace GodotPCKExplorer.UI
             if (executable == null)
                 return;
 
-            string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            string defaultOutputRoot = Path.Combine(documents, "GodotPCKExplorer_GDRE");
+            string defaultOutputRoot = Path.Combine(GlobalConstants.AppDataPath, "GDRE_Output");
             try
             {
                 Directory.CreateDirectory(defaultOutputRoot);

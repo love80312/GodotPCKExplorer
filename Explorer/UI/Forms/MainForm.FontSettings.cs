@@ -43,12 +43,11 @@ namespace GodotPCKExplorer.UI
 
             _featureFilterHelpText = searchText.ToolTipText ?? string.Empty;
             searchText.ToolTipText = string.Empty;
-            toolTip1.OwnerDraw = true;
-            toolTip1.InitialDelay = 350;
-            toolTip1.ReshowDelay = 100;
-            toolTip1.AutoPopDelay = 15000;
-            toolTip1.Popup += FeatureFilterToolTip_Popup;
-            toolTip1.Draw += FeatureFilterToolTip_Draw;
+            // Native tooltip placement avoids clipping/covering caused by wide owner-drawn popups.
+            toolTip1.OwnerDraw = false;
+            toolTip1.InitialDelay = 500;
+            toolTip1.ReshowDelay = 150;
+            toolTip1.AutoPopDelay = 7000;
             toolTip1.SetToolTip(searchText.Control, _featureFilterHelpText);
 
             ApplyFeatureUiFontFromConfig();
@@ -151,6 +150,7 @@ namespace GodotPCKExplorer.UI
                 column.DefaultCellStyle.Font = newFont;
                 column.HeaderCell.Style.Font = newFont;
             }
+            ConfigureFeatureGridColumnWidths();
 
             searchText.Font = newFont;
             searchText.Control.Font = newFont;
@@ -193,38 +193,6 @@ namespace GodotPCKExplorer.UI
                 if (item is ToolStripDropDownItem dropDown && dropDown.DropDownItems.Count > 0)
                     ApplyFeatureFontToToolStripItems(dropDown.DropDownItems, font);
             }
-        }
-
-        private void FeatureFilterToolTip_Popup(object? sender, PopupEventArgs e)
-        {
-            if (_featureUiFont == null)
-                return;
-
-            string text = toolTip1.GetToolTip(e.AssociatedControl) ?? string.Empty;
-            Size measured = TextRenderer.MeasureText(
-                text,
-                _featureUiFont,
-                new Size(760, 0),
-                TextFormatFlags.WordBreak | TextFormatFlags.ExpandTabs | TextFormatFlags.NoPrefix);
-            e.ToolTipSize = new Size(
-                Math.Min(780, Math.Max(320, measured.Width + 20)),
-                Math.Max(70, measured.Height + 18));
-        }
-
-        private void FeatureFilterToolTip_Draw(object? sender, DrawToolTipEventArgs e)
-        {
-            e.DrawBackground();
-            e.DrawBorder();
-
-            Font drawFont = _featureUiFont ?? Font;
-            Rectangle textBounds = Rectangle.Inflate(e.Bounds, -9, -7);
-            TextRenderer.DrawText(
-                e.Graphics,
-                e.ToolTipText,
-                drawFont,
-                textBounds,
-                SystemColors.InfoText,
-                TextFormatFlags.WordBreak | TextFormatFlags.ExpandTabs | TextFormatFlags.NoPrefix);
         }
     }
 }

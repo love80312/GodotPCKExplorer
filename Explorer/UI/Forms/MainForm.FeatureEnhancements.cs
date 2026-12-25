@@ -147,46 +147,15 @@ namespace GodotPCKExplorer.UI
             dataGridView1.Dock = DockStyle.Fill;
             dataGridView1.ColumnHeadersVisible = true;
             dataGridView1.RowHeadersVisible = true;
-            dataGridView1.RowHeadersWidth = 56;
+            dataGridView1.RowHeadersWidth = 42;
             dataGridView1.RowHeadersWidthSizeMode = DataGridViewRowHeadersWidthSizeMode.DisableResizing;
             dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
-            dataGridView1.ColumnHeadersHeight = Math.Max(dataGridView1.ColumnHeadersHeight, 38);
-            dataGridView1.RowTemplate.Height = Math.Max(dataGridView1.RowTemplate.Height, 26);
+            dataGridView1.ColumnHeadersHeight = Math.Max(dataGridView1.ColumnHeadersHeight, 42);
+            dataGridView1.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            dataGridView1.RowTemplate.Height = Math.Max(dataGridView1.RowTemplate.Height, 28);
             dataGridView1.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
-
-            // Keep sortable header text visible at the default window size.
-            // Only the path column absorbs remaining width; metadata columns never
-            // collapse to a few pixels when the form is resized.
-            if (dataGridView1.Columns["path"] is DataGridViewColumn pathColumn)
-            {
-                pathColumn.HeaderText = "名稱／相對路徑";
-                pathColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-                pathColumn.MinimumWidth = 230;
-            }
-            if (dataGridView1.Columns["offset"] is DataGridViewColumn offsetColumn)
-            {
-                offsetColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
-                offsetColumn.MinimumWidth = 142;
-                offsetColumn.Width = 142;
-            }
-            if (dataGridView1.Columns["size"] is DataGridViewColumn sizeColumn)
-            {
-                sizeColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
-                sizeColumn.MinimumWidth = 108;
-                sizeColumn.Width = 108;
-            }
-            if (dataGridView1.Columns["encrypted"] is DataGridViewColumn encryptedColumn)
-            {
-                encryptedColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
-                encryptedColumn.MinimumWidth = 88;
-                encryptedColumn.Width = 88;
-            }
-            if (dataGridView1.Columns["removal"] is DataGridViewColumn removalColumn)
-            {
-                removalColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
-                removalColumn.MinimumWidth = 112;
-                removalColumn.Width = 112;
-            }
+            dataGridView1.ScrollBars = ScrollBars.Both;
+            ConfigureFeatureGridColumnWidths();
             dataGridView1.CellFormatting += FeatureGrid_CellFormatting;
             dataGridView1.CellToolTipTextNeeded += FeatureGrid_CellToolTipTextNeeded;
             dataGridView1.RowPostPaint += FeatureGrid_RowPostPaint;
@@ -239,15 +208,17 @@ namespace GodotPCKExplorer.UI
             UpdateFeatureMatchCaseButtonState();
             searchText.KeyDown -= searchText_KeyDown;
             searchText.KeyDown += FeatureSearchText_KeyDown;
-            searchText.CueBanner = "篩選：*.png;*.webp;!backup";
+            searchText.CueBanner = "篩選：player、*.png、*.png;!backup";
             searchText.ToolTipText =
-                "篩選語法（比對完整路徑）：\r\n" +
-                "* 代表任意長度字元；? 代表單一字元。\r\n" +
-                "沒有 * 或 ? 時，自動視為包含搜尋，例如 player = *player*。\r\n" +
-                "以分號 ; 分隔多個條件；正向條件採 OR，例如 *.png;*.webp。\r\n" +
-                "每個條件開頭加 ! 代表排除，例如 !*.import 或 !backup。\r\n" +
-                "排除條件優先；只有排除條件時，顯示其餘未被排除的檔案。\r\n" +
-                "空格不代表分隔，也不會執行 AND；不支援逗號分隔或一般正規表示式。按 Enter 或「篩選」套用。";
+                "範例：player（找路徑含 player）、*.png（只顯示 PNG）、*.png;!backup（顯示 PNG 並排除 backup）。完整說明請開啟「說明」→「篩選使用說明」。";
+
+            var filterHelpItem = new ToolStripMenuItem("篩選使用說明...")
+            {
+                ToolTipText = "查看篩選輸入範例，以及如何包含或排除檔案。"
+            };
+            filterHelpItem.Click += (_, _) => ShowFeatureFilterHelpDialog();
+            helpToolStripMenuItem.DropDownItems.Add(new ToolStripSeparator());
+            helpToolStripMenuItem.DropDownItems.Add(filterHelpItem);
 
             // Use the DataGridView's native header-click event. The explicit virtual-row
             // reset below invalidates cached cell values after the backing list is replaced.
@@ -382,6 +353,61 @@ namespace GodotPCKExplorer.UI
 
             Program.Log($"收到檔案拖放：{files[0]}");
             OpenFeaturePath(files[0]);
+        }
+
+        private void ConfigureFeatureGridColumnWidths()
+        {
+            if (dataGridView1.IsDisposed || dataGridView1.Columns.Count == 0)
+                return;
+
+            Font headerFont = dataGridView1.ColumnHeadersDefaultCellStyle.Font ?? dataGridView1.Font;
+
+            static int MeasureWidth(string headerText, Font font, int minimum)
+            {
+                Size measured = TextRenderer.MeasureText(
+                    headerText,
+                    font,
+                    new Size(4000, 200),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                // Never cap the measured width: user-selected fonts and Windows DPI
+                // scaling must not clip the header. Leave room for the sort glyph,
+                // cell padding and DPI rounding.
+                return Math.Max(minimum, checked(measured.Width + 48));
+            }
+
+            if (dataGridView1.Columns["path"] is DataGridViewColumn pathColumn)
+            {
+                pathColumn.HeaderText = "名稱／相對路徑";
+                pathColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+                pathColumn.MinimumWidth = MeasureWidth(pathColumn.HeaderText, headerFont, 210);
+                pathColumn.FillWeight = 100F;
+                pathColumn.Resizable = DataGridViewTriState.True;
+                pathColumn.HeaderCell.Style.WrapMode = DataGridViewTriState.False;
+                pathColumn.HeaderCell.Style.Padding = new Padding(6, 0, 6, 0);
+            }
+
+            SetMeasuredColumn("offset", headerFont, 96);
+            SetMeasuredColumn("size", headerFont, 70);
+            SetMeasuredColumn("encrypted", headerFont, 84);
+            SetMeasuredColumn("removal", headerFont, 98);
+
+            int rowNumberWidth = MeasureWidth("000", headerFont, 46);
+            dataGridView1.RowHeadersWidth = rowNumberWidth;
+            dataGridView1.ColumnHeadersHeight = Math.Max(42, headerFont.Height + 20);
+
+            void SetMeasuredColumn(string name, Font font, int minimum)
+            {
+                if (dataGridView1.Columns[name] is not DataGridViewColumn column)
+                    return;
+
+                int width = MeasureWidth(column.HeaderText, font, minimum);
+                column.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+                column.MinimumWidth = width;
+                column.Width = width;
+                column.Resizable = DataGridViewTriState.True;
+                column.HeaderCell.Style.WrapMode = DataGridViewTriState.False;
+                column.HeaderCell.Style.Padding = new Padding(6, 0, 6, 0);
+            }
         }
 
         private void FeaturePackTitleChanged(object? sender, EventArgs e)
@@ -773,16 +799,110 @@ namespace GodotPCKExplorer.UI
             _ = ApplyFeatureFilterAsync();
         }
 
+        private void ShowFeatureFilterHelpDialog()
+        {
+            const string helpText =
+                "篩選比對的是 PCK 項目的完整路徑，不只是清單上顯示的檔名。以下範例可直接輸入篩選欄。\r\n\r\n" +
+                "一、直接找文字\r\n" +
+                "輸入：player\r\n" +
+                "結果：顯示完整路徑中任何位置含有 player 的項目。\r\n\r\n" +
+                "二、指定副檔名\r\n" +
+                "輸入：*.png\r\n" +
+                "結果：只顯示路徑以 .png 結尾的檔案。\r\n" +
+                "* 代表任意長度的文字；? 代表任意一個字元。\r\n\r\n" +
+                "三、一次找多種類型\r\n" +
+                "輸入：*.png;*.wav\r\n" +
+                "結果：顯示 PNG 或 WAV；符合其中一種就會顯示。\r\n" +
+                "多個條件只能用英文分號 ; 分隔，請不要使用 |。\r\n\r\n" +
+                "四、排除不想看的項目\r\n" +
+                "輸入：!backup\r\n" +
+                "結果：隱藏完整路徑中含有 backup 的項目。\r\n" +
+                "輸入：!*.import\r\n" +
+                "結果：隱藏路徑以 .import 結尾的項目。\r\n" +
+                "在條件最前面加 !，代表隱藏符合該條件的項目。\r\n\r\n" +
+                "五、同時使用顯示與排除條件\r\n" +
+                "輸入：*.png;!backup\r\n" +
+                "結果：只顯示 PNG，並隱藏路徑中含有 backup 的項目。\r\n" +
+                "排除條件優先；只要符合任一排除條件，就會被隱藏。\r\n\r\n" +
+                "六、!.png 與 !*.png 的差別\r\n" +
+                "!.png：路徑任何位置含有 .png 就隱藏，也會隱藏 .png.import。\r\n" +
+                "!*.png：只有路徑以 .png 結尾才隱藏。\r\n" +
+                "若只想排除 PNG 和 WAV 副檔名，請輸入：!*.png;!*.wav\r\n\r\n" +
+                "其他注意事項\r\n" +
+                "空格不會分隔條件；例如 player enemy 會搜尋包含這段空格文字的路徑。\r\n" +
+                "目前不支援「同時包含 A 和 B」的條件，也不支援逗號或一般正規表示式。\r\n" +
+                "是否區分大小寫由工具列的「區分大小寫」選項決定。\r\n" +
+                "清空輸入欄或使用「清除篩選」，即可恢復顯示全部項目。";
+
+            using var dialog = new Form
+            {
+                Text = "篩選使用說明",
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.Sizable,
+                MinimizeBox = false,
+                MinimumSize = new Size(560, 420),
+                Size = new Size(700, 560),
+                ShowInTaskbar = false
+            };
+
+            var layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 2,
+                Padding = new Padding(8)
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
+
+            var content = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                WordWrap = true,
+                ScrollBars = ScrollBars.Vertical,
+                Dock = DockStyle.Fill,
+                BorderStyle = BorderStyle.FixedSingle,
+                Text = helpText,
+                Font = _featureUiFont ?? Font,
+                BackColor = SystemColors.Window,
+                ForeColor = SystemColors.WindowText
+            };
+            var buttonPanel = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                Padding = new Padding(0, 6, 0, 0)
+            };
+            var closeButton = new Button
+            {
+                Text = "關閉",
+                DialogResult = DialogResult.OK,
+                AutoSize = true,
+                MinimumSize = new Size(88, 30)
+            };
+            buttonPanel.Controls.Add(closeButton);
+            layout.Controls.Add(content, 0, 0);
+            layout.Controls.Add(buttonPanel, 0, 1);
+
+            dialog.Controls.Add(layout);
+            dialog.AcceptButton = closeButton;
+            dialog.ShowDialog(this);
+        }
+
         private static List<FeatureFilterClause> ParseFeatureFilter(string input, bool matchCase)
         {
             var clauses = new List<FeatureFilterClause>();
-            // Wildcard patterns contain only escaped literals plus .* and .; the
-            // non-backtracking engine keeps matching predictable on large PCK indexes.
+            // A semicolon separates conditions. Positive conditions are alternatives;
+            // any matching exclusion hides the file. User input is escaped wildcard text,
+            // never a regular expression.
             RegexOptions options = RegexOptions.NonBacktracking;
             if (!matchCase)
                 options |= RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
 
-            foreach (string rawPart in input.Split(';'))
+            foreach (string rawPart in input.Split(';', StringSplitOptions.RemoveEmptyEntries))
             {
                 string part = rawPart.Trim();
                 if (part.Length == 0)
@@ -1216,8 +1336,8 @@ namespace GodotPCKExplorer.UI
             if (width < 2)
                 return;
 
-            int leftMinimum = Math.Min(170, Math.Max(90, width / 3));
-            int rightMinimum = Math.Min(380, Math.Max(150, width - leftMinimum - splitter));
+            int leftMinimum = Math.Min(170, Math.Max(125, width / 6));
+            int rightMinimum = Math.Min(560, Math.Max(460, width - leftMinimum - splitter));
             if (leftMinimum + rightMinimum + splitter > width)
             {
                 leftMinimum = Math.Max(80, width / 3);
@@ -1235,7 +1355,7 @@ namespace GodotPCKExplorer.UI
                 _featureBrowseSplit.Panel2MinSize = rightMinimum;
                 int maxLeft = width - rightMinimum - splitter;
                 if (maxLeft >= leftMinimum)
-                    _featureBrowseSplit.SplitterDistance = Math.Clamp(235, leftMinimum, maxLeft);
+                    _featureBrowseSplit.SplitterDistance = Math.Clamp(190, leftMinimum, maxLeft);
             }
             catch (ArgumentOutOfRangeException ex)
             {
@@ -1312,8 +1432,8 @@ namespace GodotPCKExplorer.UI
         {
             GUIConfig config = GUIConfig.Instance;
             StartPosition = FormStartPosition.Manual;
-            int requestedWidth = config.MainFormWindowWidth > 0 ? config.MainFormWindowWidth : 900;
-            int requestedHeight = config.MainFormWindowHeight > 0 ? config.MainFormWindowHeight : 620;
+            int requestedWidth = Math.Max(config.MainFormWindowWidth > 0 ? config.MainFormWindowWidth : 1040, 980);
+            int requestedHeight = Math.Max(config.MainFormWindowHeight > 0 ? config.MainFormWindowHeight : 700, 640);
             bool hasSavedLocation = config.MainFormWindowX != int.MinValue &&
                 config.MainFormWindowY != int.MinValue;
 
@@ -1335,8 +1455,8 @@ namespace GodotPCKExplorer.UI
             targetScreen ??= Screen.FromControl(this);
             Rectangle area = targetScreen.WorkingArea;
 
-            int width = Math.Clamp(requestedWidth, Math.Min(760, area.Width), area.Width);
-            int height = Math.Clamp(requestedHeight, Math.Min(500, area.Height), area.Height);
+            int width = Math.Clamp(requestedWidth, Math.Min(980, area.Width), area.Width);
+            int height = Math.Clamp(requestedHeight, Math.Min(600, area.Height), area.Height);
             int x = hasSavedLocation
                 ? Math.Clamp(config.MainFormWindowX, area.Left, Math.Max(area.Left, area.Right - width))
                 : area.Left + (area.Width - width) / 2;
