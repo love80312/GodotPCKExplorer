@@ -115,6 +115,7 @@ namespace GodotPCKExplorer.UI
                 ShowPlusMinus = true,
                 ShowRootLines = true,
                 FullRowSelect = true,
+                Scrollable = true,
                 TabStop = true
             };
             _featureFolderTree.AfterExpand += FeatureFolderTree_AfterExpand;
@@ -149,12 +150,15 @@ namespace GodotPCKExplorer.UI
             dataGridView1.RowHeadersVisible = true;
             dataGridView1.RowHeadersWidth = 42;
             dataGridView1.RowHeadersWidthSizeMode = DataGridViewRowHeadersWidthSizeMode.DisableResizing;
-            dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
+            dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
             dataGridView1.ColumnHeadersHeight = Math.Max(dataGridView1.ColumnHeadersHeight, 42);
             dataGridView1.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
             dataGridView1.RowTemplate.Height = Math.Max(dataGridView1.RowTemplate.Height, 28);
             dataGridView1.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
             dataGridView1.ScrollBars = ScrollBars.Both;
+            EnsureFeatureExtensionColumn();
+            dataGridView1.CellValueNeeded -= FeatureGrid_ExtensionCellValueNeeded;
+            dataGridView1.CellValueNeeded += FeatureGrid_ExtensionCellValueNeeded;
             ConfigureFeatureGridColumnWidths();
             dataGridView1.CellFormatting += FeatureGrid_CellFormatting;
             dataGridView1.CellToolTipTextNeeded += FeatureGrid_CellToolTipTextNeeded;
@@ -248,7 +252,6 @@ namespace GodotPCKExplorer.UI
 
             ReplaceLegacyDragDropHandlers();
         }
-
         private Control? DetachEnhancedPreviewPanel()
         {
             if (_enhancedMainSplit == null)
@@ -390,9 +393,11 @@ namespace GodotPCKExplorer.UI
             SetMeasuredColumn("size", headerFont, 70);
             SetMeasuredColumn("encrypted", headerFont, 84);
             SetMeasuredColumn("removal", headerFont, 98);
+            SetMeasuredColumn("extension", headerFont, 84);
 
             int rowNumberWidth = MeasureWidth("000", headerFont, 46);
             dataGridView1.RowHeadersWidth = rowNumberWidth;
+            dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
             dataGridView1.ColumnHeadersHeight = Math.Max(42, headerFont.Height + 20);
 
             void SetMeasuredColumn(string name, Font font, int minimum)
@@ -408,6 +413,33 @@ namespace GodotPCKExplorer.UI
                 column.HeaderCell.Style.WrapMode = DataGridViewTriState.False;
                 column.HeaderCell.Style.Padding = new Padding(6, 0, 6, 0);
             }
+        }
+
+        private void EnsureFeatureExtensionColumn()
+        {
+            if (dataGridView1.Columns.Contains("extension"))
+                return;
+
+            dataGridView1.Columns.Add(new DataGridViewTextBoxColumn
+            {
+                Name = "extension",
+                HeaderText = "副檔名",
+                ReadOnly = true,
+                SortMode = DataGridViewColumnSortMode.Programmatic,
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+                MinimumWidth = 84,
+                Width = 84
+            });
+        }
+
+        private void FeatureGrid_ExtensionCellValueNeeded(object? sender, DataGridViewCellValueEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex < 0 ||
+                dataGridView1.Columns[e.ColumnIndex].Name != "extension" ||
+                GetVisibleFileAtRow(e.RowIndex) is not PCKReaderFile file)
+                return;
+
+            e.Value = Path.GetExtension(file.FilePath);
         }
 
         private void FeaturePackTitleChanged(object? sender, EventArgs e)
@@ -743,6 +775,8 @@ namespace GodotPCKExplorer.UI
             if (node == null || node.Tag is not FeatureFolder folder)
                 return;
 
+            // Keep the selected folder visible after the lazy tree is rebuilt or scrolled.
+            node.EnsureVisible();
             _featureCurrentFolder = folder;
             if (_featureBreadcrumb != null)
                 _featureBreadcrumb.Text = GetFeatureFolderDisplayPath(folder) + "  |  正在整理清單…";
@@ -1105,10 +1139,40 @@ namespace GodotPCKExplorer.UI
                 2 => (left, right) => left.Size.CompareTo(right.Size),
                 3 => (left, right) => left.IsEncrypted.CompareTo(right.IsEncrypted),
                 4 => (left, right) => left.IsRemoval.CompareTo(right.IsRemoval),
+                5 => (left, right) => CompareFeatureExtensions(left.FilePath, right.FilePath),
                 _ => (left, right) => 0
             };
 
             files.Sort(ascending ? comparison : (left, right) => comparison(right, left));
+        }
+
+        private static int CompareFeatureExtensions(string leftPath, string rightPath)
+        {
+            ReadOnlySpan<char> leftExtension = GetFeatureExtensionSpan(leftPath);
+            ReadOnlySpan<char> rightExtension = GetFeatureExtensionSpan(rightPath);
+            int comparison = leftExtension.CompareTo(rightExtension, StringComparison.OrdinalIgnoreCase);
+            if (comparison != 0)
+                return comparison;
+
+            // Keep files with the same extension grouped, and make their order stable
+            // without allocating a new extension string for every sort comparison.
+            comparison = StringComparer.CurrentCultureIgnoreCase.Compare(leftPath, rightPath);
+            return comparison != 0
+                ? comparison
+                : StringComparer.Ordinal.Compare(leftPath, rightPath);
+        }
+
+        private static ReadOnlySpan<char> GetFeatureExtensionSpan(string path)
+        {
+            ReadOnlySpan<char> value = path.AsSpan();
+            int separator = Math.Max(value.LastIndexOf('/'), value.LastIndexOf('\\'));
+            int dot = value.LastIndexOf('.');
+
+            // Match Path.GetExtension semantics while handling both slash styles used
+            // by Godot virtual paths. A trailing dot does not produce an extension.
+            return dot > separator && dot < value.Length - 1
+                ? value[dot..]
+                : ReadOnlySpan<char>.Empty;
         }
 
         private void FeatureGrid_ColumnHeaderMouseClick(object? sender, DataGridViewCellMouseEventArgs e)
@@ -1124,7 +1188,7 @@ namespace GodotPCKExplorer.UI
                 return;
 
             string columnName = dataGridView1.Columns[columnIndex].Name;
-            if (columnName is not ("path" or "offset" or "size" or "encrypted" or "removal"))
+            if (columnName is not ("path" or "offset" or "size" or "encrypted" or "removal" or "extension"))
                 return;
 
             if (virtualSortColumn == columnIndex)
@@ -1374,6 +1438,8 @@ namespace GodotPCKExplorer.UI
             }
 
             ConfigureFeatureContentSplit();
+            ConfigureFeatureGridColumnWidths();
+            dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
             dataGridView1.ColumnHeadersVisible = true;
             dataGridView1.RowHeadersVisible = true;
             dataGridView1.Invalidate();

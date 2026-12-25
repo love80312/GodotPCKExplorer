@@ -97,6 +97,7 @@ namespace GodotPCKExplorer
         public void Dispose()
         {
             Close();
+            GC.SuppressFinalize(this);
         }
 
         /// <summary>
@@ -112,7 +113,12 @@ namespace GodotPCKExplorer
             bundleSource?.Dispose();
             bundleSource = null;
 
+            // Dictionary.Clear() keeps its backing arrays. Release unusually large index
+            // capacities after closing a pack, without adding work for small dictionaries.
+            int previousFileCapacity = Files.EnsureCapacity(0);
             Files.Clear();
+            if (previousFileCapacity >= 4096)
+                Files.TrimExcess();
             PackPath = "";
 
             PCK_FileCount = -1;
@@ -298,7 +304,6 @@ namespace GodotPCKExplorer
             {
                 PCKActions.progress?.LogProgress(op, $"正在開啟：{file_path}");
                 PCKActions.progress?.LogProgress(op, PCKUtils.UnknownProgressStatus);
-
                 if (!fileReader.BaseStream.CanSeek || !fileReader.BaseStream.CanRead)
                     throw new ArgumentException("PCK 串流必須支援讀取及定位。");
                 if (fileReader.BaseStream.Length < sizeof(int))
@@ -1167,8 +1172,13 @@ namespace GodotPCKExplorer
                 }
                 else if (!IsRelativeFileBase)
                 {
-                    file.BaseStream.Seek(embed_start + PCK_FileBaseAddressOffset - PCK_StartPosition, SeekOrigin.Begin);
-                    file.Write(embed_start + PCK_FileBase);
+                    // The PCK bytes start at pck_start, which may differ from embed_start
+                    // because the host executable is aligned before the PCK is appended.
+                    // Translate both the copied header-field location and absolute FileBase
+                    // by the same source-to-destination offset delta. This also handles an
+                    // input PCK that was already embedded in another executable.
+                    file.BaseStream.Seek(checked(PCK_FileBaseAddressOffset + offset_delta), SeekOrigin.Begin);
+                    file.Write(checked(PCK_FileBase + offset_delta));
                 }
 
                 if (cancellationToken?.IsCancellationRequested ?? false)
@@ -1498,7 +1508,6 @@ namespace GodotPCKExplorer
                     if (!actualMD5.SequenceEqual(MD5))
                         throw new CryptographicException($"解壓檔案的 MD5 與 PCK 索引不符：預期 {PCKUtils.ByteArrayToHexString(MD5, " ")}，實際 {PCKUtils.ByteArrayToHexString(actualMD5, " ")}。");
                 }
-
                 File.Move(workingPath, path, overwriteExisting);
                 OnProgress?.Invoke(100);
                 return true;
