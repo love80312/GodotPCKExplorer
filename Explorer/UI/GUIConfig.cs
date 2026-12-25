@@ -1,4 +1,4 @@
-﻿using System;
+﻿﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using GodotPCKExplorer.GlobalShared;
@@ -69,6 +69,14 @@ namespace GodotPCKExplorer.UI
         public int MainFormUiFontStyle { get; set; } = 0;
         public string MainFormGdreExecutablePath { get; set; } = "";
 
+        // User-adjusted file-list column widths are stored in the portable settings file.
+        // Missing values in older settings.json files keep these defaults automatically.
+        public Dictionary<string, int> MainFormGridColumnWidths { get; set; } = new();
+        public bool MainFormGridPathColumnManualWidth { get; set; } = false;
+        public int MainFormGridHeaderHeight { get; set; } = 48;
+        // Maps CSV exports produced by this app to their original PCK res:// source path.
+        public Dictionary<string, string> MainFormTranslationCsvSourcePaths { get; set; } = new();
+
         #endregion
 
         #region Save/Load
@@ -125,6 +133,8 @@ namespace GodotPCKExplorer.UI
                     Instance = JsonSerializer.Deserialize<GUIConfig>(File.ReadAllText(SaveFile)) ?? new();
 
                 Instance ??= new();
+                Instance.MainFormGridColumnWidths ??= new Dictionary<string, int>();
+                Instance.MainFormTranslationCsvSourcePaths ??= new Dictionary<string, string>();
 
                 // Re-save settings after loading so legacy plaintext encryption-key fields are
                 // removed from the on-disk JSON. Encryption keys are no longer persisted.

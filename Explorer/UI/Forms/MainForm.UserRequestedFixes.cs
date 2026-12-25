@@ -1,0 +1,1041 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using GodotPCKExplorer.GlobalShared;
+
+namespace GodotPCKExplorer.UI
+{
+    public partial class ExplorerMainForm
+    {
+        private const string TranslationExtension = ".translation";
+        private bool _userRequestedFixesInitialized;
+        private bool _userFixesApplyingGridLayout;
+        private bool _userFixesPathColumnManualWidth;
+        private bool _userFixesPathFitPending;
+
+        // Apply after the existing Shown handlers have finished configuring the grid.
+        // The base call raises Shown, so the feature layout is settled before we restore
+        // persisted user column widths and header settings.
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            InitializeUserRequestedFixes();
+        }
+
+        private void InitializeUserRequestedFixes()
+        {
+            if (_userRequestedFixesInitialized || IsDisposed)
+                return;
+
+            _userRequestedFixesInitialized = true;
+
+            // Put the filename action first in the existing row context menu.
+            var copyFileNameItem = new ToolStripMenuItem("複製檔名")
+            {
+                ToolTipText = "只複製檔案名稱及副檔名，不包含資料夾路徑。"
+            };
+            copyFileNameItem.Click += UserFixesCopyFileName_Click;
+
+            var exportTranslationItem = new ToolStripMenuItem("使用 GDRE 匯出此翻譯為 CSV...")
+            {
+                ToolTipText = "只保留所選 .translation 對應的 CSV，不會把整個還原資料夾交給你。"
+            };
+            exportTranslationItem.Click += UserFixesExportTranslation_Click;
+
+            var patchTranslationItem = new ToolStripMenuItem("使用 CSV 修補翻譯並輸出 .translation／新 PCK...")
+            {
+                ToolTipText = "選取編輯後的 CSV 與語系，使用 GDRE 原生 Patch Translations 流程產生翻譯資源或新 PCK。"
+            };
+            patchTranslationItem.Click += UserFixesPatchTranslation_Click;
+
+            ToolStripMenuItem? recoverContextItem = cms_table_row.Items
+                .OfType<ToolStripMenuItem>()
+                .FirstOrDefault(item => item.Text.StartsWith("使用 GDRE 反編譯／還原此項目", StringComparison.Ordinal));
+
+            cms_table_row.Opening += (_, _) =>
+            {
+                int rowIndex = cms_table_row.Tag is int taggedRow ? taggedRow : -1;
+                Point clientPoint = dataGridView1.PointToClient(Cursor.Position);
+                DataGridView.HitTestInfo hit = dataGridView1.HitTest(clientPoint.X, clientPoint.Y);
+                if (hit.RowIndex >= 0)
+                    rowIndex = hit.RowIndex;
+
+                bool isTranslation = GetVisibleFileAtRow(rowIndex) is PCKReaderFile contextFile &&
+                    Path.GetExtension(contextFile.FilePath).Equals(TranslationExtension, StringComparison.OrdinalIgnoreCase);
+                exportTranslationItem.Enabled = isTranslation;
+                patchTranslationItem.Enabled = isTranslation;
+                if (recoverContextItem != null)
+                {
+                    recoverContextItem.Enabled = !isTranslation;
+                    recoverContextItem.ToolTipText = isTranslation
+                        ? "翻譯資源請使用上方「匯出此翻譯為 CSV」；一般資源則使用 GDRE 還原。"
+                        : "使用 GDRE 完整還原目前右鍵指向的資源項目。";
+                }
+            };
+
+            cms_table_row.Items.Insert(0, new ToolStripSeparator());
+            cms_table_row.Items.Insert(0, patchTranslationItem);
+            cms_table_row.Items.Insert(0, exportTranslationItem);
+            cms_table_row.Items.Insert(0, new ToolStripSeparator());
+            cms_table_row.Items.Insert(0, copyFileNameItem);
+
+            dataGridView1.ColumnWidthChanged += UserFixesGrid_ColumnWidthChanged;
+            dataGridView1.Resize += UserFixesGrid_Resize;
+            FormClosing += UserFixesSaveGridLayout;
+
+            UserFixesApplyGridLayout();
+        }
+
+        private PCKReaderFile? UserFixesGetContextFile()
+        {
+            return cms_table_row.Tag is int rowIndex
+                ? GetVisibleFileAtRow(rowIndex)
+                : null;
+        }
+
+        private void UserFixesCopyFileName_Click(object? sender, EventArgs e)
+        {
+            PCKReaderFile? file = UserFixesGetContextFile();
+            if (file == null)
+            {
+                Program.ShowMessage("無法取得右鍵指向的檔案。", "複製檔名", MessageType.Warning);
+                return;
+            }
+
+            try
+            {
+                Clipboard.SetText(UserFixesGetVirtualFileName(file.FilePath));
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                Program.ShowMessage($"無法複製檔名。\r\n{ex.Message}", "複製檔名失敗", MessageType.Error);
+            }
+        }
+
+        private static string UserFixesGetVirtualFileName(string path)
+        {
+            string normalized = path.Replace('\\', '/');
+            int separator = normalized.LastIndexOf('/');
+            return separator >= 0 ? normalized[(separator + 1)..] : normalized;
+        }
+
+        private void UserFixesExportTranslation_Click(object? sender, EventArgs e)
+        {
+            PCKReaderFile? file = UserFixesGetContextFile();
+            if (file == null)
+            {
+                Program.ShowMessage("請先在檔案清單中右鍵選取一個 .translation 檔案。", "翻譯 CSV 匯出", MessageType.Info);
+                return;
+            }
+
+            UserFixesStartTranslationExport(file);
+        }
+
+        private void UserFixesStartTranslationExport(PCKReaderFile targetFile)
+        {
+            if (!Path.GetExtension(targetFile.FilePath).Equals(TranslationExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                Program.ShowMessage("此功能只處理 .translation 資源。", "翻譯 CSV 匯出", MessageType.Info);
+                return;
+            }
+
+            if (!pckReader.IsOpened || string.IsNullOrWhiteSpace(pckReader.PackPath) || !File.Exists(pckReader.PackPath))
+            {
+                Program.ShowMessage("目前沒有可供 GDRE 重新讀取的 PCK 實體檔案。", "翻譯 CSV 匯出", MessageType.Warning);
+                return;
+            }
+
+            string includePath = targetFile.FilePath.Replace('\\', '/');
+            if (includePath.IndexOfAny(new[] { '*', '?', '[', ']' }) >= 0)
+            {
+                Program.ShowMessage(
+                    "所選資源路徑含有 GDRE glob 保留字（*、?、[、]），無法保證 --include 只匹配這個檔案。為避免誤匯出其他資源，已取消。",
+                    "翻譯 CSV 匯出",
+                    MessageType.Warning);
+                return;
+            }
+
+            byte[]? encryptionKey = pckReader.ReceivedEncryptionKey;
+            if (pckReader.IsEncrypted && encryptionKey is not { Length: 32 })
+            {
+                Program.ShowMessage("此封包已加密，但目前沒有可提供給 GDRE 的 32 位元組 AES 金鑰。", "翻譯 CSV 匯出", MessageType.Warning);
+                return;
+            }
+
+            string? executable = FeatureGetGdreExecutablePath();
+            if (executable == null)
+                return;
+
+            string temporaryDirectory = Path.Combine(GlobalConstants.TempPath, "GDRE_TranslationExport_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(temporaryDirectory);
+                var startInfo = FeatureCreateGdreProcessStartInfo(executable);
+                startInfo.ArgumentList.Add("--headless");
+                startInfo.ArgumentList.Add($"--recover={pckReader.PackPath}");
+                // GDRE's partial recovery path filters import metadata by the selected
+                // translation destination. Unlike --translation-only, --include processes
+                // only this resource and allows ImportExporter to emit its source CSV.
+                startInfo.ArgumentList.Add($"--include={includePath}");
+                if (encryptionKey is { Length: 32 })
+                    startInfo.ArgumentList.Add($"--key={Convert.ToHexString(encryptionKey)}");
+                startInfo.ArgumentList.Add($"--output={temporaryDirectory}");
+
+                UserFixesRunGdreProcess(startInfo, exitCode =>
+                {
+                    if (exitCode != 0)
+                    {
+                        Program.ShowMessage(
+                            $"GDRE 單一翻譯匯出失敗，結束代碼：{exitCode}。\r\n暫存結果保留於：\r\n{temporaryDirectory}\r\n請查看主控台／程式記錄。",
+                            "翻譯 CSV 匯出失敗",
+                            MessageType.Error);
+                        return;
+                    }
+
+                    try
+                    {
+                        string[] csvFiles = Directory.Exists(temporaryDirectory)
+                            ? Directory.GetFiles(temporaryDirectory, "*.csv", SearchOption.AllDirectories)
+                            : Array.Empty<string>();
+
+                        if (csvFiles.Length != 1)
+                        {
+                            Program.ShowMessage(
+                                csvFiles.Length == 0
+                                    ? $"GDRE 已完成所選資源的部分還原，但沒有產生 CSV。\r\n這個 .translation 可能缺少可用的 CSV 匯入資訊。\r\n暫存結果保留於：\r\n{temporaryDirectory}"
+                                    : $"GDRE 針對單一 .translation 輸出了 {csvFiles.Length} 個 CSV，無法可靠判定哪一個是來源檔，因此不會自動猜選。\r\n暫存結果保留於：\r\n{temporaryDirectory}",
+                                "無法唯一識別翻譯 CSV",
+                                MessageType.Warning);
+                            return;
+                        }
+
+                        string generatedCsv = csvFiles[0];
+                        if (new FileInfo(generatedCsv).Length == 0)
+                        {
+                            Program.ShowMessage(
+                                $"GDRE 產生的 CSV 是空檔案，沒有可匯出的翻譯資料。\r\n暫存結果保留於：\r\n{temporaryDirectory}",
+                                "翻譯 CSV 為空",
+                                MessageType.Warning);
+                            return;
+                        }
+
+                        List<string> generatedLocales;
+                        try
+                        {
+                            generatedLocales = UserFixesReadTranslationLocales(generatedCsv);
+                        }
+                        catch (Exception validationException)
+                        {
+                            Program.Log(validationException);
+                            Program.ShowMessage(
+                                $"GDRE 產生的 CSV 缺少可辨識的 key／語系標題，無法安全匯出。\r\n{validationException.Message}\r\n暫存結果保留於：\r\n{temporaryDirectory}",
+                                "翻譯 CSV 格式異常",
+                                MessageType.Warning);
+                            return;
+                        }
+                        if (generatedLocales.Count == 0)
+                        {
+                            Program.ShowMessage(
+                                $"GDRE 產生的 CSV 沒有語系欄位，無法安全匯出。\r\n暫存結果保留於：\r\n{temporaryDirectory}",
+                                "翻譯 CSV 格式異常",
+                                MessageType.Warning);
+                            return;
+                        }
+
+                        using var saveDialog = new SaveFileDialog
+                        {
+                            Title = "儲存所選翻譯的 CSV",
+                            Filter = "CSV 翻譯檔|*.csv",
+                            DefaultExt = "csv",
+                            AddExtension = true,
+                            OverwritePrompt = true,
+                            FileName = Path.GetFileName(generatedCsv),
+                            InitialDirectory = Path.GetDirectoryName(pckReader.PackPath) ?? AppContext.BaseDirectory
+                        };
+                        if (saveDialog.ShowDialog(this) != DialogResult.OK)
+                        {
+                            UserFixesTryDeleteDirectory(temporaryDirectory);
+                            return;
+                        }
+
+                        string destinationFile = Path.GetFullPath(saveDialog.FileName);
+                        if (!Path.GetExtension(destinationFile).Equals(".csv", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Program.ShowMessage("輸出檔案必須使用 .csv 副檔名。", "CSV 檔名錯誤", MessageType.Warning);
+                            return;
+                        }
+                        if (string.Equals(destinationFile, Path.GetFullPath(generatedCsv), StringComparison.OrdinalIgnoreCase))
+                        {
+                            Program.ShowMessage("輸出位置不能指向程式的暫存 CSV。請選擇其他資料夾。", "CSV 輸出位置錯誤", MessageType.Warning);
+                            return;
+                        }
+
+                        File.Copy(generatedCsv, destinationFile, overwrite: true);
+                        string? sourceVirtualPath = UserFixesTryGetSourceVirtualPath(temporaryDirectory, generatedCsv);
+                        if (sourceVirtualPath != null)
+                            UserFixesRememberTranslationSourcePath(destinationFile, sourceVirtualPath);
+
+                        Program.ShowMessage(
+                            $"已將所選 .translation 匯出為單一 CSV。\r\n\r\n來源資源：\r\n{targetFile.FilePath}\r\n\r\nCSV 檔案：\r\n{destinationFile}" +
+                            (sourceVirtualPath == null
+                                ? "\r\n\r\n注意：GDRE 將來源 CSV 放在 .assets 路徑，無法由輸出位置還原原始 res:// 路徑；稍後修補時需要手動確認來源路徑。"
+                                : $"\r\n\r\n已記錄原始來源路徑：\r\n{sourceVirtualPath}"),
+                            "翻譯 CSV 匯出完成",
+                            MessageType.Info);
+                        UserFixesOpenContainingDirectory(destinationFile);
+                        UserFixesTryDeleteDirectory(temporaryDirectory);
+                    }
+                    catch (Exception ex)
+                    {
+                        Program.Log(ex);
+                        Program.ShowMessage($"整理 GDRE CSV 輸出時發生錯誤。\r\n{ex.Message}\r\n暫存結果保留於：\r\n{temporaryDirectory}", "翻譯 CSV 匯出失敗", MessageType.Error);
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                UserFixesTryDeleteDirectory(temporaryDirectory);
+                Program.ShowMessage($"無法啟動 GDRE 翻譯匯出。\r\n{ex.Message}", "翻譯 CSV 匯出失敗", MessageType.Error);
+            }
+        }
+
+        private static string? UserFixesTryGetSourceVirtualPath(string outputRoot, string generatedCsv)
+        {
+            string relativePath = Path.GetRelativePath(outputRoot, generatedCsv).Replace('\\', '/');
+            if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath) ||
+                relativePath == ".." || relativePath.StartsWith("../", StringComparison.Ordinal) ||
+                !relativePath.EndsWith(".csv", StringComparison.OrdinalIgnoreCase) ||
+                relativePath.Equals(".assets", StringComparison.OrdinalIgnoreCase) ||
+                relativePath.StartsWith(".assets/", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return "res://" + relativePath;
+        }
+
+        private static void UserFixesRememberTranslationSourcePath(string csvPath, string sourceVirtualPath)
+        {
+            GUIConfig config = GUIConfig.Instance;
+            config.MainFormTranslationCsvSourcePaths ??= new Dictionary<string, string>();
+            string fullCsvPath = Path.GetFullPath(csvPath);
+            config.MainFormTranslationCsvSourcePaths[fullCsvPath] = sourceVirtualPath;
+
+            // Keep settings compact and remove only the oldest stored associations.
+            while (config.MainFormTranslationCsvSourcePaths.Count > 64)
+                config.MainFormTranslationCsvSourcePaths.Remove(config.MainFormTranslationCsvSourcePaths.Keys.First());
+
+            config.Save();
+        }
+
+        private static string? UserFixesFindRememberedTranslationSourcePath(string csvPath)
+        {
+            GUIConfig config = GUIConfig.Instance;
+            config.MainFormTranslationCsvSourcePaths ??= new Dictionary<string, string>();
+            string fullCsvPath = Path.GetFullPath(csvPath);
+            foreach (KeyValuePair<string, string> item in config.MainFormTranslationCsvSourcePaths)
+            {
+                if (string.Equals(item.Key, fullCsvPath, StringComparison.OrdinalIgnoreCase) &&
+                    item.Value.StartsWith("res://", StringComparison.OrdinalIgnoreCase) &&
+                    item.Value.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+                {
+                    return item.Value;
+                }
+            }
+
+            return null;
+        }
+
+        private void UserFixesPatchTranslation_Click(object? sender, EventArgs e)
+        {
+            PCKReaderFile? file = UserFixesGetContextFile();
+            if (file == null)
+            {
+                Program.ShowMessage("請先在檔案清單中右鍵選取一個 .translation 檔案。", "CSV 翻譯修補", MessageType.Info);
+                return;
+            }
+
+            UserFixesStartTranslationPatch(file);
+        }
+
+        private void UserFixesStartTranslationPatch(PCKReaderFile targetFile)
+        {
+            if (!Path.GetExtension(targetFile.FilePath).Equals(TranslationExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                Program.ShowMessage("此功能只處理 .translation 資源。", "CSV 翻譯修補", MessageType.Info);
+                return;
+            }
+
+            if (!pckReader.IsOpened || string.IsNullOrWhiteSpace(pckReader.PackPath) || !File.Exists(pckReader.PackPath))
+            {
+                Program.ShowMessage("目前沒有可供 GDRE 重新讀取的 PCK 實體檔案。", "CSV 翻譯修補", MessageType.Warning);
+                return;
+            }
+
+            byte[]? encryptionKey = pckReader.ReceivedEncryptionKey;
+            if (pckReader.IsEncrypted && encryptionKey is not { Length: 32 })
+            {
+                Program.ShowMessage("此封包已加密，但目前沒有可提供給 GDRE 的 32 位元 AES 金鑰。", "CSV 翻譯修補", MessageType.Warning);
+                return;
+            }
+
+            string? executable = FeatureGetGdreExecutablePath();
+            if (executable == null)
+                return;
+
+            using var csvDialog = new OpenFileDialog
+            {
+                Title = "選取已編輯的翻譯 CSV",
+                Filter = "CSV 翻譯檔|*.csv|所有檔案|*.*",
+                CheckFileExists = true,
+                Multiselect = false,
+                InitialDirectory = Path.GetDirectoryName(pckReader.PackPath) ?? AppContext.BaseDirectory
+            };
+            if (csvDialog.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            string csvPath = Path.GetFullPath(csvDialog.FileName);
+            string? sourcePath = UserFixesFindRememberedTranslationSourcePath(csvPath);
+            if (sourcePath == null)
+                sourcePath = UserFixesPromptTranslationSourcePath(targetFile.FilePath);
+            if (sourcePath == null)
+                return;
+
+            if (csvPath.Contains('=') || sourcePath.Contains('='))
+            {
+                Program.ShowMessage(
+                    "CSV 檔案路徑或 PCK 內部來源路徑包含等號（=），與 GDRE --patch-translations 的參數格式衝突。請先移動／更名，使路徑不含等號。",
+                    "翻譯修補路徑限制",
+                    MessageType.Warning);
+                return;
+            }
+
+            List<string> locales;
+            try
+            {
+                locales = UserFixesReadTranslationLocales(csvPath);
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                Program.ShowMessage($"無法讀取 CSV 標題或找不到 key 欄位。\r\n{ex.Message}", "CSV 格式錯誤", MessageType.Error);
+                return;
+            }
+
+            if (locales.Count == 0)
+            {
+                Program.ShowMessage("CSV 沒有可供修補的語系欄位。請確認第一列包含 key 與至少一個語系欄位。", "CSV 格式錯誤", MessageType.Warning);
+                return;
+            }
+
+            List<string>? selectedLocales = UserFixesShowLocaleSelection(locales, UserFixesGetLocaleFromTranslationPath(targetFile.FilePath));
+            if (selectedLocales == null || selectedLocales.Count == 0)
+                return;
+
+            DialogResult outputMode = MessageBox.Show(
+                this,
+                "選擇翻譯修補輸出方式：\r\n\r\n是：建立新的完整 PCK（原始 PCK 不會被覆寫）。\r\n否：輸出 .translation 資源與更新後的專案設定資料夾。\r\n取消：不執行。",
+                "GDRE 翻譯修補輸出方式",
+                MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2);
+
+            if (outputMode == DialogResult.Cancel)
+                return;
+
+            bool createPck = outputMode == DialogResult.Yes;
+            string outputPath;
+            string outputDirectory;
+            if (createPck)
+            {
+                if (!Path.GetExtension(pckReader.PackPath).Equals(".pck", StringComparison.OrdinalIgnoreCase) || pckReader.PCK_IsSparseBundle)
+                {
+                    Program.ShowMessage("建立新 PCK 目前只支援一般 .pck 封包，不支援 EXE、APK／AAB 或 Sparse Bundle。請改選輸出 .translation 資源資料夾。", "GDRE 翻譯修補格式限制", MessageType.Warning);
+                    return;
+                }
+
+                string packDirectory = Path.GetDirectoryName(pckReader.PackPath) ?? AppContext.BaseDirectory;
+                string packName = Path.GetFileNameWithoutExtension(pckReader.PackPath);
+                using var outputDialog = new SaveFileDialog
+                {
+                    Title = "將翻譯修補結果另存為新的 PCK",
+                    Filter = "Godot PCK 封包|*.pck",
+                    DefaultExt = "pck",
+                    AddExtension = true,
+                    OverwritePrompt = true,
+                    InitialDirectory = packDirectory,
+                    FileName = packName + "_translation_patched.pck"
+                };
+                if (outputDialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                outputPath = Path.GetFullPath(outputDialog.FileName);
+                if (string.Equals(outputPath, Path.GetFullPath(pckReader.PackPath), StringComparison.OrdinalIgnoreCase))
+                {
+                    Program.ShowMessage("輸出 PCK 不可與原始封包相同，已取消以避免覆寫來源。", "GDRE 翻譯修補", MessageType.Warning);
+                    return;
+                }
+                outputDirectory = Path.GetDirectoryName(outputPath) ?? AppContext.BaseDirectory;
+            }
+            else
+            {
+                using var folderDialog = new FolderBrowserDialog
+                {
+                    Description = "選取翻譯資源輸出資料夾的上層位置",
+                    SelectedPath = Path.GetDirectoryName(pckReader.PackPath) ?? AppContext.BaseDirectory,
+                    ShowNewFolderButton = true
+                };
+                if (folderDialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(folderDialog.SelectedPath))
+                    return;
+
+                string safeName = Path.GetFileNameWithoutExtension(csvPath);
+                foreach (char invalid in Path.GetInvalidFileNameChars())
+                    safeName = safeName.Replace(invalid, '_');
+                string folderName = $"{safeName}_TranslationPatched_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}";
+                if (folderName.Length > 120)
+                    folderName = folderName[..120];
+                outputDirectory = Path.Combine(folderDialog.SelectedPath, folderName);
+                outputPath = outputDirectory;
+            }
+
+            try
+            {
+                if (!createPck)
+                    Directory.CreateDirectory(outputDirectory);
+
+                var startInfo = FeatureCreateGdreProcessStartInfo(executable);
+                startInfo.ArgumentList.Add("--headless");
+                if (createPck)
+                    startInfo.ArgumentList.Add($"--pck-patch={pckReader.PackPath}");
+                else
+                    startInfo.ArgumentList.Add($"--pck={pckReader.PackPath}");
+
+                startInfo.ArgumentList.Add($"--patch-translations={csvPath}={sourcePath}");
+                startInfo.ArgumentList.Add($"--locales={string.Join(",", selectedLocales)}");
+                startInfo.ArgumentList.Add($"--output={outputPath}");
+                if (encryptionKey is { Length: 32 })
+                    startInfo.ArgumentList.Add($"--key={Convert.ToHexString(encryptionKey)}");
+
+                UserFixesRunGdreProcess(startInfo, exitCode =>
+                {
+                    if (exitCode != 0)
+                    {
+                        Program.ShowMessage(
+                            $"GDRE 翻譯修補失敗，結束代碼：{exitCode}。\r\n輸出位置：\r\n{outputPath}\r\n請查看主控台／程式記錄，並確認原始來源路徑與 CSV 語系。",
+                            "CSV 翻譯修補失敗",
+                            MessageType.Error);
+                        return;
+                    }
+
+                    if (createPck)
+                    {
+                        if (!File.Exists(outputPath) || new FileInfo(outputPath).Length == 0)
+                        {
+                            Program.ShowMessage($"GDRE 回報成功，但沒有找到有效的輸出 PCK：\r\n{outputPath}", "翻譯 PCK 輸出異常", MessageType.Warning);
+                            return;
+                        }
+
+                        UserFixesRememberTranslationSourcePath(csvPath, sourcePath);
+                        Program.ShowMessage(
+                            $"已建立翻譯修補 PCK。\r\n\r\n原始封包：\r\n{pckReader.PackPath}\r\n\r\n新封包：\r\n{outputPath}\r\n\r\n更新語系：{string.Join(", ", selectedLocales)}",
+                            "翻譯 PCK 修補完成",
+                            MessageType.Info);
+                        UserFixesOpenContainingDirectory(outputPath);
+                    }
+                    else
+                    {
+                        string[] translationOutputs = Directory.Exists(outputDirectory)
+                            ? Directory.GetFiles(outputDirectory, "*.translation", SearchOption.AllDirectories)
+                            : Array.Empty<string>();
+
+                        if (translationOutputs.Length == 0)
+                        {
+                            Program.ShowMessage(
+                                $"GDRE 結束代碼為 0，但輸出資料夾中沒有找到 .translation 檔案。\r\n請查看 GDRE 記錄。\r\n輸出位置：\r\n{outputDirectory}",
+                                "翻譯資源輸出異常",
+                                MessageType.Warning);
+                            return;
+                        }
+
+                        UserFixesRememberTranslationSourcePath(csvPath, sourcePath);
+                        Program.ShowMessage(
+                            $"已輸出 {translationOutputs.Length} 個 .translation 資源。GDRE 也會在原 PCK 含有可讀專案設定時，一併更新翻譯清單。\r\n\r\n輸出位置：\r\n{outputDirectory}\r\n\r\n更新語系：{string.Join(", ", selectedLocales)}",
+                            "翻譯資源輸出完成",
+                            MessageType.Info);
+                        UserFixesOpenContainingDirectory(outputDirectory);
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                Program.ShowMessage($"無法啟動 GDRE 翻譯修補。\r\n{ex.Message}", "CSV 翻譯修補失敗", MessageType.Error);
+            }
+        }
+
+        private static string UserFixesGuessTranslationSourcePath(string translationPath)
+        {
+            string normalized = (translationPath ?? string.Empty).Trim().Replace('\\', '/');
+            if (!normalized.StartsWith("res://", StringComparison.OrdinalIgnoreCase))
+                normalized = "res://" + normalized.TrimStart('/');
+
+            if (!normalized.EndsWith(TranslationExtension, StringComparison.OrdinalIgnoreCase))
+                return normalized + ".csv";
+
+            string sourceStem = normalized[..^TranslationExtension.Length];
+            int slash = sourceStem.LastIndexOf('/');
+            int dot = sourceStem.LastIndexOf('.');
+            if (dot > slash && dot < sourceStem.Length - 1)
+            {
+                string possibleLocale = sourceStem[(dot + 1)..];
+                if (Regex.IsMatch(possibleLocale, @"^[a-z]{2,3}(?:[_-][a-z0-9]+)*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    sourceStem = sourceStem[..dot];
+            }
+
+            // This is only a convenience suggestion. The UI explicitly asks the user
+            // to verify it because arbitrary project naming schemes cannot be inferred.
+            return sourceStem + ".csv";
+        }
+
+        private string? UserFixesPromptTranslationSourcePath(string selectedTranslationPath)
+        {
+            string suggestedPath = UserFixesGuessTranslationSourcePath(selectedTranslationPath);
+            using var dialog = new Form
+            {
+                Text = "確認 PCK 內部翻譯來源路徑",
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MinimizeBox = false,
+                MaximizeBox = false,
+                ShowInTaskbar = false,
+                ClientSize = new Size(650, 155)
+            };
+
+            var description = new Label
+            {
+                Text = "GDRE 需要原始 PCK 內的 CSV 來源虛擬路徑，才能找到對應的匯入資訊。\r\n目前沒有這個 CSV 的匯出關聯紀錄；下方只是依 .translation 檔名推算的建議值，請確認或自行修正。",
+                AutoSize = false,
+                Left = 12,
+                Top = 12,
+                Width = 626,
+                Height = 48
+            };
+            var sourceText = new TextBox
+            {
+                Left = 12,
+                Top = 68,
+                Width = 626,
+                Text = suggestedPath,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            var ok = new Button { Text = "確定", DialogResult = DialogResult.OK, Width = 90, Left = 450, Top = 108 };
+            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Width = 90, Left = 548, Top = 108 };
+            dialog.Controls.AddRange(new Control[] { description, sourceText, ok, cancel });
+            dialog.AcceptButton = ok;
+            dialog.CancelButton = cancel;
+
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                return null;
+
+            string result = sourceText.Text.Trim().Replace('\\', '/');
+            if (!result.StartsWith("res://", StringComparison.OrdinalIgnoreCase) || !result.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+            {
+                Program.ShowMessage("來源路徑必須是 res:// 開頭且以 .csv 結尾的 PCK 內部虛擬路徑。", "翻譯來源路徑錯誤", MessageType.Warning);
+                return null;
+            }
+            return result;
+        }
+
+        private static List<string> UserFixesReadTranslationLocales(string csvPath)
+        {
+            using var reader = new StreamReader(csvPath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            string? headerLine = reader.ReadLine();
+            if (headerLine == null)
+                throw new InvalidDataException("CSV 是空檔案。");
+
+            List<string> fields = UserFixesParseCsvRecord(headerLine);
+            if (!fields.Any(field => field.Equals("key", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("CSV 第一列缺少 key 欄位。");
+
+            return fields
+                .Select(field => field.Trim())
+                .Where(field => !string.IsNullOrWhiteSpace(field) && !field.Equals("key", StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private static List<string> UserFixesParseCsvRecord(string record)
+        {
+            var fields = new List<string>();
+            var field = new StringBuilder();
+            bool insideQuotes = false;
+
+            for (int i = 0; i < record.Length; i++)
+            {
+                char current = record[i];
+                if (current == '"')
+                {
+                    if (insideQuotes && i + 1 < record.Length && record[i + 1] == '"')
+                    {
+                        field.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        insideQuotes = !insideQuotes;
+                    }
+                }
+                else if (current == ',' && !insideQuotes)
+                {
+                    fields.Add(field.ToString());
+                    field.Clear();
+                }
+                else
+                {
+                    field.Append(current);
+                }
+            }
+
+            if (insideQuotes)
+                throw new InvalidDataException("CSV 標題列的引號沒有成對。");
+
+            fields.Add(field.ToString());
+            return fields;
+        }
+
+        private List<string>? UserFixesShowLocaleSelection(IReadOnlyList<string> locales, string? suggestedLocale)
+        {
+            using var dialog = new Form
+            {
+                Text = "選擇要修補的語系",
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.Sizable,
+                MinimizeBox = false,
+                MaximizeBox = false,
+                ShowInTaskbar = false,
+                MinimumSize = new Size(340, 360),
+                ClientSize = new Size(390, 440)
+            };
+
+            var description = new Label
+            {
+                Text = "勾選要寫入翻譯資源的語系。若只修改單一語言，請勿勾選其他語系。\r\n請保留 CSV 的 key 欄與原始列順序；只修改語系欄，不要刪除、重排或改寫 key。",
+                Dock = DockStyle.Top,
+                Height = 68,
+                Padding = new Padding(10, 8, 10, 4)
+            };
+            var checkedLocales = new CheckedListBox
+            {
+                Dock = DockStyle.Fill,
+                CheckOnClick = true,
+                IntegralHeight = false
+            };
+
+            foreach (string locale in locales)
+                checkedLocales.Items.Add(locale, !string.IsNullOrWhiteSpace(suggestedLocale) && locale.Equals(suggestedLocale, StringComparison.OrdinalIgnoreCase));
+
+            if (checkedLocales.CheckedItems.Count == 0 && locales.Count == 1)
+                checkedLocales.SetItemChecked(0, true);
+
+            var buttons = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 48,
+                FlowDirection = FlowDirection.RightToLeft,
+                Padding = new Padding(6),
+                WrapContents = false
+            };
+            var ok = new Button { Text = "確定", DialogResult = DialogResult.OK, Width = 82 };
+            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Width = 82 };
+            var selectAll = new Button { Text = "全選", Width = 70 };
+            var selectNone = new Button { Text = "全不選", Width = 70 };
+            selectAll.Click += (_, _) =>
+            {
+                for (int i = 0; i < checkedLocales.Items.Count; i++)
+                    checkedLocales.SetItemChecked(i, true);
+            };
+            selectNone.Click += (_, _) =>
+            {
+                for (int i = 0; i < checkedLocales.Items.Count; i++)
+                    checkedLocales.SetItemChecked(i, false);
+            };
+            buttons.Controls.Add(ok);
+            buttons.Controls.Add(cancel);
+            buttons.Controls.Add(selectNone);
+            buttons.Controls.Add(selectAll);
+            dialog.Controls.Add(checkedLocales);
+            dialog.Controls.Add(buttons);
+            dialog.Controls.Add(description);
+            dialog.AcceptButton = ok;
+            dialog.CancelButton = cancel;
+
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                return null;
+
+            List<string> selected = checkedLocales.CheckedItems.Cast<object>()
+                .Select(item => Convert.ToString(item) ?? string.Empty)
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .ToList();
+            if (selected.Count == 0)
+                Program.ShowMessage("至少要選擇一個語系。", "未選擇語系", MessageType.Warning);
+            return selected;
+        }
+
+        private static string? UserFixesGetLocaleFromTranslationPath(string translationPath)
+        {
+            string fileName = UserFixesGetVirtualFileName(translationPath.Replace('\\', '/'));
+            if (!fileName.EndsWith(TranslationExtension, StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            string stem = fileName[..^TranslationExtension.Length];
+            int dot = stem.LastIndexOf('.');
+            if (dot < 0 || dot == stem.Length - 1)
+                return null;
+
+            string possibleLocale = stem[(dot + 1)..];
+            return Regex.IsMatch(possibleLocale, @"^[a-z]{2,3}(?:[_-][a-z0-9]+)*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                ? possibleLocale
+                : null;
+        }
+
+        private void UserFixesRunGdreProcess(ProcessStartInfo startInfo, Action<int> completed)
+        {
+            var process = new Process { StartInfo = startInfo };
+            process.OutputDataReceived += (_, args) =>
+            {
+                if (!string.IsNullOrWhiteSpace(args.Data))
+                    Program.Log("[GDRE] " + args.Data);
+            };
+            process.ErrorDataReceived += (_, args) =>
+            {
+                if (!string.IsNullOrWhiteSpace(args.Data))
+                    Program.Log("[GDRE] " + args.Data);
+            };
+
+            try
+            {
+                if (!process.Start())
+                    throw new InvalidOperationException("GDRE Tools 程式沒有成功啟動。");
+            }
+            catch
+            {
+                process.Dispose();
+                throw;
+            }
+
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    process.WaitForExit();
+                    // The second wait drains asynchronous OutputDataReceived/ErrorDataReceived callbacks.
+                    process.WaitForExit();
+                    int exitCode = process.ExitCode;
+                    if (IsDisposed || !IsHandleCreated)
+                        return;
+
+                    try
+                    {
+                        BeginInvoke((Action)(() => completed(exitCode)));
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        Program.Log(ex);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Program.Log(ex);
+                    try
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke((Action)(() =>
+                                Program.ShowMessage($"監看 GDRE 程序時發生錯誤。\r\n{ex.Message}", "GDRE 整合錯誤", MessageType.Error)));
+                        }
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // The form may close while GDRE is still running.
+                    }
+                }
+                finally
+                {
+                    process.Dispose();
+                }
+            });
+        }
+
+        private void UserFixesOpenContainingDirectory(string path)
+        {
+            string directory = Directory.Exists(path)
+                ? path
+                : (Path.GetDirectoryName(path) ?? AppContext.BaseDirectory);
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = directory, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+            }
+        }
+
+        private static void UserFixesTryDeleteDirectory(string directory)
+        {
+            try
+            {
+                if (Directory.Exists(directory))
+                    Directory.Delete(directory, recursive: true);
+            }
+            catch (Exception ex)
+            {
+                Program.Log("無法清除 GDRE 暫存翻譯資料夾：" + ex.Message);
+            }
+        }
+
+        private void UserFixesApplyGridLayout()
+        {
+            if (IsDisposed || dataGridView1.IsDisposed || dataGridView1.Columns.Count == 0)
+                return;
+
+            GUIConfig config = GUIConfig.Instance;
+            config.MainFormGridColumnWidths ??= new Dictionary<string, int>();
+            _userFixesApplyingGridLayout = true;
+            try
+            {
+                dataGridView1.AllowUserToResizeColumns = true;
+                dataGridView1.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+                dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
+                dataGridView1.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.True;
+                dataGridView1.ColumnHeadersHeight = Math.Clamp(config.MainFormGridHeaderHeight, 36, 120);
+
+                foreach (DataGridViewColumn column in dataGridView1.Columns)
+                {
+                    column.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+                    column.Resizable = DataGridViewTriState.True;
+                    column.HeaderCell.Style.WrapMode = DataGridViewTriState.True;
+                    column.MinimumWidth = column.Name == "path" ? 180 : 56;
+                }
+
+                foreach (KeyValuePair<string, int> savedWidth in config.MainFormGridColumnWidths)
+                {
+                    if (dataGridView1.Columns.Contains(savedWidth.Key) && savedWidth.Value > 0)
+                    {
+                        DataGridViewColumn column = dataGridView1.Columns[savedWidth.Key]!;
+                        column.Width = Math.Max(column.MinimumWidth, savedWidth.Value);
+                    }
+                }
+
+                _userFixesPathColumnManualWidth = config.MainFormGridPathColumnManualWidth;
+            }
+            finally
+            {
+                _userFixesApplyingGridLayout = false;
+            }
+
+            if (!_userFixesPathColumnManualWidth)
+                UserFixesFitPathColumnToAvailableWidth();
+        }
+
+        private void UserFixesGrid_ColumnWidthChanged(object? sender, DataGridViewColumnEventArgs e)
+        {
+            if (_userFixesApplyingGridLayout || dataGridView1.IsDisposed)
+                return;
+
+            if (e.Column.Name == "path")
+            {
+                _userFixesPathColumnManualWidth = true;
+                return;
+            }
+
+            UserFixesSchedulePathColumnFit();
+        }
+
+        private void UserFixesSchedulePathColumnFit()
+        {
+            if (_userFixesPathColumnManualWidth || _userFixesApplyingGridLayout ||
+                _userFixesPathFitPending || !IsHandleCreated || IsDisposed)
+                return;
+
+            _userFixesPathFitPending = true;
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    _userFixesPathFitPending = false;
+                    UserFixesFitPathColumnToAvailableWidth();
+                }));
+            }
+            catch (InvalidOperationException ex)
+            {
+                _userFixesPathFitPending = false;
+                Program.Log(ex);
+            }
+        }
+
+        private void UserFixesGrid_Resize(object? sender, EventArgs e)
+        {
+            if (!_userFixesPathColumnManualWidth && !_userFixesApplyingGridLayout)
+                UserFixesFitPathColumnToAvailableWidth();
+        }
+
+        private void UserFixesFitPathColumnToAvailableWidth()
+        {
+            if (_userFixesPathColumnManualWidth || _userFixesApplyingGridLayout ||
+                dataGridView1.IsDisposed || !dataGridView1.IsHandleCreated ||
+                !dataGridView1.Columns.Contains("path"))
+                return;
+
+            DataGridViewColumn pathColumn = dataGridView1.Columns["path"]!;
+            int available = dataGridView1.ClientSize.Width - dataGridView1.RowHeadersWidth - 8;
+            foreach (DataGridViewColumn column in dataGridView1.Columns)
+            {
+                if (column.Visible && column.Name != "path")
+                    available -= column.Width;
+            }
+
+            int verticalScrollBarWidth = dataGridView1.Controls.OfType<VScrollBar>()
+                .Where(scrollBar => scrollBar.Visible)
+                .Sum(scrollBar => scrollBar.Width);
+            available -= verticalScrollBarWidth;
+
+            _userFixesApplyingGridLayout = true;
+            try
+            {
+                pathColumn.Width = Math.Max(pathColumn.MinimumWidth, available);
+            }
+            finally
+            {
+                _userFixesApplyingGridLayout = false;
+            }
+        }
+
+        private void UserFixesSaveGridLayout(object? sender, FormClosingEventArgs e)
+        {
+            if (dataGridView1.IsDisposed)
+                return;
+
+            GUIConfig config = GUIConfig.Instance;
+            config.MainFormGridColumnWidths ??= new Dictionary<string, int>();
+            foreach (DataGridViewColumn column in dataGridView1.Columns)
+                config.MainFormGridColumnWidths[column.Name] = column.Width;
+
+            config.MainFormGridPathColumnManualWidth = _userFixesPathColumnManualWidth;
+            config.MainFormGridHeaderHeight = dataGridView1.ColumnHeadersHeight;
+            config.Save();
+        }
+    }
+}
