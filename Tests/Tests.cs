@@ -659,10 +659,10 @@ namespace Tests
                 Assert.That(r.IsSuccess(), Is.True);
 
             using (var r = new RunGodotWithOutput(newEXE1Byte, DefaultGodotArgs))
-                if (GodotPackVersion == 2 && GodotVersionMajor == 4)
-                    Assert.That(r.IsSuccess(), Is.False);
-                else
-                    Assert.That(r.IsSuccess(), Is.True);
+                Assert.That(
+                    r.IsSuccess(),
+                    Is.True,
+                    "即使目標 EXE 少 1 byte，合併後仍應能正常啟動。");
         }
 
         [Test]
