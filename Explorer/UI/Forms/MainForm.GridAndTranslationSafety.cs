@@ -264,10 +264,10 @@ namespace GodotPCKExplorer.UI
                     int desiredWidth = minimumWidth;
                     if (column.Name == "path")
                     {
-                        bool hasSavedPathWidth = config.MainFormGridColumnWidths.TryGetValue("path", out int savedPathWidth) && savedPathWidth > 0;
-                        bool manualPathWidth = (config.MainFormGridPathColumnManualWidth || _userFixesPathColumnManualWidth) && hasSavedPathWidth;
+                        bool hasConfiguredPathWidth = config.MainFormGridColumnWidths.TryGetValue("path", out int configuredPathWidth) && configuredPathWidth > 0;
+                        bool manualPathWidth = (config.MainFormGridPathColumnManualWidth || _userFixesPathColumnManualWidth) && hasConfiguredPathWidth;
                         if (manualPathWidth)
-                            desiredWidth = Math.Max(desiredWidth, savedPathWidth);
+                            desiredWidth = Math.Max(desiredWidth, configuredPathWidth);
                         else
                             desiredWidth = Math.Max(desiredWidth, column.Width);
                     }
