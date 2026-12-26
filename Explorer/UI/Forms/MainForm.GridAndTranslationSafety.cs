@@ -80,17 +80,23 @@ namespace GodotPCKExplorer.UI
 
             _gridSafetyInstalled = true;
 
-            // Remove the two older competing layout queues. The legacy feature handler
-            // still applies the selected font, but this class owns the final width/height
-            // calculation after the font change and after DPI transitions.
+            // Centralize header sizing here. The older RuntimeStability and
+            // UserRequestedFixes handlers use smaller legacy minima; leaving both
+            // subscribed permits event order to write a stale height back to settings.
+            // Font selection still runs through FeatureEnhancements; this manager queues
+            // a final pass after that synchronous handler finishes.
             dataGridView1.FontChanged -= RuntimeGrid_FontChanged;
             dataGridView1.ColumnHeadersHeightChanged -= RuntimeGrid_ColumnHeadersHeightChanged;
+            dataGridView1.ColumnHeadersHeightChanged -= UserFixesGrid_ColumnHeadersHeightChanged;
             DpiChanged -= RuntimeForm_DpiChanged;
             dataGridView1.FontChanged += GridSafety_QueueLayoutOnEvent;
+            dataGridView1.Resize += GridSafety_QueueLayoutOnEvent;
             dataGridView1.ColumnHeadersHeightChanged += GridSafety_HeaderHeightChanged;
             dataGridView1.ColumnStateChanged += GridSafety_ColumnStateChanged;
             dataGridView1.RowsAdded += GridSafety_RowsChanged;
             dataGridView1.RowsRemoved += GridSafety_RowsChanged;
+            FontChanged += GridSafety_QueueLayoutOnEvent;
+            Resize += GridSafety_QueueLayoutOnEvent;
             DpiChanged += GridSafety_DpiChanged;
 
             foreach (ToolStripMenuItem item in integrationToolStripMenuItem.DropDownItems.OfType<ToolStripMenuItem>())
@@ -166,21 +172,26 @@ namespace GodotPCKExplorer.UI
             if (_gridSafetyApplyingLayout || _gridSafetyApplyingHeaderHeight || IsDisposed || dataGridView1.IsDisposed)
                 return;
 
-            int minimum = RuntimeGrid_GetMinimumHeaderHeight();
-            if (dataGridView1.ColumnHeadersHeight < minimum)
+            _gridSafetyApplyingHeaderHeight = true;
+            try
             {
-                _gridSafetyApplyingHeaderHeight = true;
-                try
-                {
-                    dataGridView1.ColumnHeadersHeight = minimum;
-                }
-                finally
-                {
-                    _gridSafetyApplyingHeaderHeight = false;
-                }
-            }
+                // Other legacy layout methods still set DisableResizing. Re-enable the
+                // single supported mode whenever they change the actual header height.
+                if (dataGridView1.ColumnHeadersHeightSizeMode != DataGridViewColumnHeadersHeightSizeMode.EnableResizing)
+                    dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
 
-            GUIConfig.Instance.MainFormGridHeaderHeight = dataGridView1.ColumnHeadersHeight;
+                int minimum = GridSafety_GetMinimumHeaderHeight();
+                int maximum = Math.Max(minimum, GridSafety_Scale(240));
+                int target = Math.Clamp(Math.Max(dataGridView1.ColumnHeadersHeight, minimum), minimum, maximum);
+                if (dataGridView1.ColumnHeadersHeight != target)
+                    dataGridView1.ColumnHeadersHeight = target;
+
+                GUIConfig.Instance.MainFormGridHeaderHeight = target;
+            }
+            finally
+            {
+                _gridSafetyApplyingHeaderHeight = false;
+            }
         }
 
         private void GridSafety_QueueGridLayout()
@@ -230,11 +241,11 @@ namespace GodotPCKExplorer.UI
                 dataGridView1.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
 
                 int headerPaddingX = GridSafety_Scale(8);
-                int headerPaddingY = GridSafety_Scale(3);
+                int headerPaddingY = GridSafety_Scale(5);
                 int sortGlyphAllowance = GridSafety_Scale(22);
                 int borderAllowance = GridSafety_Scale(4);
-                int maximumHeaderTextHeight = 0;
-                int maximumHeaderPaddingY = headerPaddingY * 2;
+                dataGridView1.ColumnHeadersDefaultCellStyle.Padding =
+                    new Padding(headerPaddingX, headerPaddingY, headerPaddingX, headerPaddingY);
 
                 foreach (DataGridViewColumn column in dataGridView1.Columns)
                 {
@@ -251,10 +262,9 @@ namespace GodotPCKExplorer.UI
                     Size measured = TextRenderer.MeasureText(
                         string.IsNullOrEmpty(headerText) ? "Ag" : headerText,
                         headerFont,
-                        new Size(8192, Math.Max(100, headerFont.Height * 3)),
+                        new Size(8192, Math.Max(GridSafety_Scale(100), headerFont.Height * 3)),
                         TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
 
-                    maximumHeaderTextHeight = Math.Max(maximumHeaderTextHeight, measured.Height);
                     int minimumWidth = checked(measured.Width + headerPaddingX * 2 + sortGlyphAllowance + borderAllowance);
                     minimumWidth = Math.Max(minimumWidth, GridSafety_GetStandardMinimumWidth(column.Name));
 
@@ -288,11 +298,11 @@ namespace GodotPCKExplorer.UI
                         column.Width = desiredWidth;
                 }
 
-                int measuredHeaderHeight = maximumHeaderTextHeight + maximumHeaderPaddingY + GridSafety_Scale(8);
-                int minimumHeaderHeight = Math.Max(32, measuredHeaderHeight);
+                int minimumHeaderHeight = GridSafety_GetMinimumHeaderHeight();
                 int storedHeaderHeight = Math.Max(0, config.MainFormGridHeaderHeight);
                 int requestedHeaderHeight = Math.Max(storedHeaderHeight, dataGridView1.ColumnHeadersHeight);
-                int targetHeaderHeight = Math.Max(minimumHeaderHeight, Math.Min(requestedHeaderHeight, Math.Max(minimumHeaderHeight, GridSafety_Scale(240))));
+                int maximumHeaderHeight = Math.Max(minimumHeaderHeight, GridSafety_Scale(240));
+                int targetHeaderHeight = Math.Clamp(requestedHeaderHeight, minimumHeaderHeight, maximumHeaderHeight);
                 _gridSafetyApplyingHeaderHeight = true;
                 try
                 {
@@ -340,6 +350,57 @@ namespace GodotPCKExplorer.UI
         {
             int dpi = dataGridView1.DeviceDpi > 0 ? dataGridView1.DeviceDpi : 96;
             return Math.Max(1, (int)Math.Round(logicalPixels * dpi / 96.0, MidpointRounding.AwayFromZero));
+        }
+
+        private int GridSafety_GetMinimumHeaderHeight()
+        {
+            int maximumTextHeight = 0;
+            int maximumVerticalPadding = dataGridView1.ColumnHeadersDefaultCellStyle.Padding.Vertical;
+
+            foreach (DataGridViewColumn column in dataGridView1.Columns)
+            {
+                if (!column.Visible || string.IsNullOrEmpty(column.HeaderText))
+                    continue;
+
+                Font headerFont = column.HeaderCell.Style.Font ??
+                    dataGridView1.ColumnHeadersDefaultCellStyle.Font ??
+                    dataGridView1.Font;
+
+                Size measured = TextRenderer.MeasureText(
+                    column.HeaderText,
+                    headerFont,
+                    new Size(8192, Math.Max(GridSafety_Scale(128), headerFont.Height * 4)),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+                // Font.Height covers ascent/descent even when TextRenderer's glyph bounds
+                // are shorter (notably for CJK fonts). The extra border allowance protects
+                // the top and bottom pixels when Windows applies themed header rendering.
+                int textHeight = Math.Max(headerFont.Height, measured.Height);
+                maximumTextHeight = Math.Max(maximumTextHeight, textHeight);
+
+                Padding padding = column.HeaderCell.Style.Padding;
+                if (padding == Padding.Empty)
+                    padding = dataGridView1.ColumnHeadersDefaultCellStyle.Padding;
+                maximumVerticalPadding = Math.Max(maximumVerticalPadding, padding.Vertical);
+            }
+
+            if (maximumTextHeight == 0)
+            {
+                Font fallbackFont = dataGridView1.ColumnHeadersDefaultCellStyle.Font ?? dataGridView1.Font;
+                Size fallback = TextRenderer.MeasureText(
+                    "繁體中文Ag",
+                    fallbackFont,
+                    new Size(2048, Math.Max(GridSafety_Scale(128), fallbackFont.Height * 4)),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                maximumTextHeight = Math.Max(fallbackFont.Height, fallback.Height);
+            }
+
+            // 52 logical pixels is deliberately larger than the former fixed 42px
+            // layout. The final height is still DPI- and font-aware, not a hard-coded
+            // display height. This prevents a stale settings.json value from clipping
+            // the first/last glyph rows while keeping the header to one text line.
+            int measuredMinimum = maximumTextHeight + maximumVerticalPadding + GridSafety_Scale(8);
+            return Math.Max(GridSafety_Scale(52), measuredMinimum);
         }
 
         private int GridSafety_GetStandardMinimumWidth(string columnName) => columnName switch
@@ -467,7 +528,7 @@ namespace GodotPCKExplorer.UI
 
             DialogResult confirm = MessageBox.Show(
                 this,
-                $"來源封包：\r\n{sourcePackPath}\r\n\r\n翻譯資源：\r\n{translationPath}\r\n\r\n目標語系：{targetLocale}\r\nCSV 來源：{sourceCsvPath}\r\n\r\n安全回填會先從原始 PCK 重新匯出該翻譯，核對 key／訊息索引，再建立新 PCK 並逐筆回讀。原始封包不會被覆寫。是否繼續？",
+                $"來源封包：\r\n{sourcePackPath}\r\n\r\n翻譯資源：\r\n{translationPath}\r\n\r\n目標語系：{targetLocale}\r\nCSV 來源：{sourceCsvPath}\r\n\r\n安全回填會先從原始 PCK 重新匯出已編譯翻譯，核對每個 key 對應的訊息索引。若 GDRE 將同一個 key 名稱還原到多個不同索引，程式會只在暫存 CSV 把這些已確認的索引列轉成獨立索引回填；這種情況不代表原始來源 CSV 一定有多個可獨立使用的同名 key。若原始 CSV 有重複 key、但已編譯翻譯只剩一個索引，程式會停止而不猜測合併方式。資料列被移動、刪除或無法唯一對應時也會停止。完成後會建立新 PCK 並逐筆回讀，原始封包不會被覆寫。是否繼續？",
                 "確認翻譯安全回填",
                 MessageBoxButtons.OKCancel,
                 MessageBoxIcon.Information,
@@ -571,7 +632,6 @@ namespace GodotPCKExplorer.UI
             try
             {
                 List<GridSafetyCsvRow> rows = GridSafety_ReadCsvRows(csvPath, locale, out _);
-                var namedKeys = new HashSet<string>(StringComparer.Ordinal);
                 var missingIndices = new HashSet<int>();
 
                 foreach (GridSafetyCsvRow row in rows)
@@ -607,11 +667,12 @@ namespace GodotPCKExplorer.UI
                         error = $"CSV 第 {row.RowNumber + 1:N0} 筆 key 含有換行字元，無法安全建立 GDRE key hint。";
                         return false;
                     }
-                    if (!namedKeys.Add(row.Key))
-                    {
-                        error = $"CSV 有重複的 key「{row.Key}」，GDRE 可能更新到非預期項目。";
-                        return false;
-                    }
+                    // Named-key duplicates are evaluated against a fresh source-PCK
+                    // baseline later. Only a repeated recovered name that maps to
+                    // multiple distinct compiled-message indices can be converted to
+                    // MissingKey rows. If multiple CSV rows map to one compiled index,
+                    // the preflight rejects the ambiguity instead of guessing.
+
                 }
 
                 if (rows.Count == 0)
@@ -758,14 +819,15 @@ namespace GodotPCKExplorer.UI
 
                     List<GridSafetyCsvRow> baselineRows = GridSafety_ReadCsvRows(csvFiles[0], locale, out int baselineRowCount);
                     List<GridSafetyCsvRow> editedRows = GridSafety_ReadCsvRows(normalizedCsvPath, locale, out _);
-                    if (!GridSafety_BuildIndexMap(baselineRows, baselineRowCount, out Dictionary<string, int> baselineNamedKeys,
+                    if (!GridSafety_BuildIndexMap(baselineRows, baselineRowCount, out Dictionary<string, List<int>> baselineNamedKeys,
+                        out Dictionary<int, int> baselineMissingKeyIndicesByRow,
                         out HashSet<int> baselineIndices, out string mapError))
                     {
                         GridSafety_ShowFailure(mapError, "來源翻譯索引不完整", temporaryDirectory);
                         return;
                     }
 
-                    if (!GridSafety_MapEditedRows(editedRows, baselineNamedKeys, baselineRowCount,
+                    if (!GridSafety_MapEditedRows(editedRows, baselineNamedKeys, baselineMissingKeyIndicesByRow, baselineRowCount,
                         out Dictionary<int, string> expectedByIndex, out HashSet<int> editedIndices, out string editedError))
                     {
                         GridSafety_ShowFailure(editedError, "編輯後 CSV 索引不安全", temporaryDirectory);
@@ -783,16 +845,48 @@ namespace GodotPCKExplorer.UI
                         return;
                     }
 
+                    int duplicateKeyGroups = baselineNamedKeys.Count(pair => pair.Value.Count > 1);
+                    int duplicateKeyRowCount = baselineNamedKeys
+                        .Where(pair => pair.Value.Count > 1)
+                        .Sum(pair => pair.Value.Count);
+                    if (duplicateKeyGroups > 0)
+                    {
+                        DialogResult duplicateConfirm = MessageBox.Show(
+                            this,
+                            $"GDRE 從來源 PCK 的已編譯翻譯中，還原出 {duplicateKeyGroups:N0} 組同名 key，涉及 {duplicateKeyRowCount:N0} 個不同訊息索引。\r\n\r\n這表示 GDRE 的 key 還原結果有名稱碰撞，不代表遊戲原始 CSV 一定真的有這麼多個獨立同名 key。程式會只在暫存 CSV 中，將這些已核對的不同訊息索引分別標記；你原本的 CSV 不會被修改。\r\n\r\n重要限制：CSV 沒有額外的逐列識別碼，請不要排序、搬動、插入或刪除這些資料列；若原始列位置無法確認，程式會停止回填。若同名 key 在已編譯翻譯中只對應一個索引，則不會套用這個分流方式，而會停止並說明原因。\r\n\r\n是否繼續？",
+                            "已偵測重複翻譯 key",
+                            MessageBoxButtons.OKCancel,
+                            MessageBoxIcon.Warning,
+                            MessageBoxDefaultButton.Button2);
+                        if (duplicateConfirm != DialogResult.OK)
+                        {
+                            UserFixesTryDeleteDirectory(temporaryDirectory);
+                            return;
+                        }
+                    }
+
                     // Now that every edited key has been matched to an independently
                     // recovered source key/index, persist only these trusted key hints
                     // for the post-patch readback. This stabilizes GDRE's heuristic
                     // without allowing edited key names to define their own baseline.
                     File.WriteAllLines(hintPath, baselineNamedKeys.Keys, new UTF8Encoding(false));
 
+                    if (!GridSafety_ConvertDuplicateKeysToIndexedRows(
+                        normalizedCsvPath, locale, baselineNamedKeys,
+                        out int convertedDuplicateKeyRows, out string duplicateConversionError))
+                    {
+                        GridSafety_ShowFailure(
+                            duplicateConversionError,
+                            "重複 key 無法安全轉成索引",
+                            temporaryDirectory);
+                        return;
+                    }
+
                     GridSafety_RunPatch(
                         gdreExecutable, sourcePackPath, translationPath, sourceCsvVirtualPath, locale,
                         outputPath, normalizedCsvPath, hintPath, encryptionKey, temporaryDirectory,
-                        originalCsvPath, baselineNamedKeys, expectedByIndex, baselineIndices, unresolvedKeyCount);
+                        originalCsvPath, baselineNamedKeys, baselineMissingKeyIndicesByRow, expectedByIndex, baselineIndices,
+                        unresolvedKeyCount, duplicateKeyGroups, convertedDuplicateKeyRows);
                 }
                 catch (Exception ex)
                 {
@@ -805,11 +899,13 @@ namespace GodotPCKExplorer.UI
         private static bool GridSafety_BuildIndexMap(
             IReadOnlyList<GridSafetyCsvRow> rows,
             int rowCount,
-            out Dictionary<string, int> namedKeys,
+            out Dictionary<string, List<int>> namedKeys,
+            out Dictionary<int, int> missingKeyIndicesByRow,
             out HashSet<int> indices,
             out string error)
         {
-            namedKeys = new Dictionary<string, int>(StringComparer.Ordinal);
+            namedKeys = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            missingKeyIndicesByRow = new Dictionary<int, int>();
             indices = new HashSet<int>();
             error = string.Empty;
 
@@ -833,15 +929,27 @@ namespace GodotPCKExplorer.UI
                         error = $"來源 CSV 的 MissingKey 格式無效：{row.Key}";
                         return false;
                     }
+                    // Unlike a normal recovered key, a MissingKey is already an
+                    // explicit positional identity. Preserve its exact source row
+                    // as well as its encoded index so edited CSV cannot silently
+                    // swap two MissingKey markers and still pass a set comparison.
+                    missingKeyIndicesByRow.Add(row.RowNumber, index);
                 }
                 else
                 {
+                    // GDRE exports translation messages in their original message-list
+                    // order. When its key-recovery heuristic assigns the same guessed
+                    // name to multiple distinct compiled messages, keep every index.
+                    // This is a GDRE recovered-name collision; it is not proof that the
+                    // original source CSV contained multiple independent same-key items.
+                    // The exported row position is the only available discriminator.
                     index = row.RowNumber;
-                    if (!namedKeys.TryAdd(row.Key, index))
+                    if (!namedKeys.TryGetValue(row.Key, out List<int>? keyIndices))
                     {
-                        error = $"來源 CSV 有重複 key「{row.Key}」，不能建立唯一索引基準。";
-                        return false;
+                        keyIndices = new List<int>();
+                        namedKeys.Add(row.Key, keyIndices);
                     }
+                    keyIndices.Add(index);
                 }
 
                 if (index >= rowCount || !indices.Add(index))
@@ -861,7 +969,8 @@ namespace GodotPCKExplorer.UI
 
         private static bool GridSafety_MapEditedRows(
             IReadOnlyList<GridSafetyCsvRow> rows,
-            IReadOnlyDictionary<string, int> baselineNamedKeys,
+            IReadOnlyDictionary<string, List<int>> baselineNamedKeys,
+            IReadOnlyDictionary<int, int> baselineMissingKeyIndicesByRow,
             int baselineRowCount,
             out Dictionary<int, string> valuesByIndex,
             out HashSet<int> indices,
@@ -891,11 +1000,39 @@ namespace GodotPCKExplorer.UI
                         error = $"CSV 第 {row.RowNumber + 1:N0} 筆的 MissingKey 索引格式錯誤。";
                         return false;
                     }
+                    bool matchesOriginalMissingKey =
+                        baselineMissingKeyIndicesByRow.TryGetValue(row.RowNumber, out int baselineMissingIndex) &&
+                        baselineMissingIndex == index;
+                    bool matchesIndexedDuplicateKey = row.RowNumber == index &&
+                        baselineNamedKeys.Values.Any(keyIndices =>
+                            keyIndices.Count > 1 && keyIndices.Contains(index));
+                    if (!matchesOriginalMissingKey && !matchesIndexedDuplicateKey)
+                    {
+                        error = $"CSV 第 {row.RowNumber + 1:N0} 筆的 MissingKey 索引與原始 PCK 基準不同。請勿移動或改寫 MissingKey 列；已停止回填。";
+                        return false;
+                    }
                 }
-                else if (!baselineNamedKeys.TryGetValue(row.Key, out index))
+                else if (!baselineNamedKeys.TryGetValue(row.Key, out List<int>? keyIndices))
                 {
                     error = $"CSV 的 key「{row.Key}」不在原始 PCK 的 key 清單中；請勿新增、改名 key 欄。";
                     return false;
+                }
+                else if (keyIndices.Count == 1)
+                {
+                    index = keyIndices[0];
+                }
+                else
+                {
+                    // A duplicated key cannot identify one runtime translation by
+                    // itself. Keep the duplicate rows anchored to their original CSV
+                    // positions; otherwise a sorted/moved duplicate could be assigned
+                    // to the wrong message and must be rejected rather than guessed.
+                    if (!keyIndices.Contains(row.RowNumber))
+                    {
+                        error = $"重複 key「{row.Key}」已移離原始 CSV 的資料列位置。為避免把翻譯寫入錯誤項目，請還原這些重複 key 的原始列順序後再回填。";
+                        return false;
+                    }
+                    index = row.RowNumber;
                 }
 
                 if (index < 0 || index >= baselineRowCount)
@@ -905,13 +1042,152 @@ namespace GodotPCKExplorer.UI
                 }
                 if (!indices.Add(index))
                 {
-                    error = $"CSV 有兩筆資料指向同一個原始訊息索引 {index}，已停止以避免覆寫錯誤項目。";
+                    if (!row.Key.StartsWith(GridSafetyMissingKeyPrefix, StringComparison.Ordinal) &&
+                        baselineNamedKeys.TryGetValue(row.Key, out List<int>? duplicateKeyIndices) &&
+                        duplicateKeyIndices.Count == 1)
+                    {
+                        error = $"CSV 的 key「{row.Key}」重複出現，但來源 PCK 的 GDRE 基準只有一個對應訊息索引 {index}。這可能是原始 CSV 的重複 key；Godot 3.x 匯入時，相同 key 會合併到同一個翻譯項目，不能把兩列當成兩個獨立索引。為避免後一列覆蓋前一列或新增錯誤訊息，本次停止回填。";
+                    }
+                    else
+                    {
+                        error = $"CSV 有兩筆資料指向同一個原始訊息索引 {index}，已停止以避免覆寫錯誤項目。";
+                    }
                     return false;
                 }
 
                 valuesByIndex.Add(index, row.Value);
             }
             return true;
+        }
+
+        private static bool GridSafety_ConvertDuplicateKeysToIndexedRows(
+            string csvPath,
+            string locale,
+            IReadOnlyDictionary<string, List<int>> baselineNamedKeys,
+            out int convertedRowCount,
+            out string error)
+        {
+            convertedRowCount = 0;
+            error = string.Empty;
+            try
+            {
+                List<List<string>> records = UserFixesReadCsvRecords(csvPath);
+                if (records.Count == 0)
+                {
+                    error = "CSV 缺少標題列，無法轉換重複 key。";
+                    return false;
+                }
+
+                while (records.Count > 1 && records[^1].Count == 1 &&
+                    string.IsNullOrEmpty(records[^1][0]))
+                {
+                    records.RemoveAt(records.Count - 1);
+                }
+
+                List<string> header = records[0];
+                int keyIndex = header.FindIndex(value => value.Equals("key", StringComparison.Ordinal));
+                int localeIndex = header.FindIndex(value => value.Equals(locale, StringComparison.Ordinal));
+                if (keyIndex < 0 || header.FindLastIndex(value => value.Equals("key", StringComparison.Ordinal)) != keyIndex ||
+                    localeIndex < 0 || header.FindLastIndex(value => value.Equals(locale, StringComparison.Ordinal)) != localeIndex)
+                {
+                    error = "CSV 的 key 或目標語系欄位不唯一，無法安全轉換重複 key。";
+                    return false;
+                }
+
+                var seenDuplicateRows = new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
+                for (int recordIndex = 1; recordIndex < records.Count; recordIndex++)
+                {
+                    List<string> record = records[recordIndex];
+                    if (record.Count != header.Count)
+                    {
+                        error = $"CSV 第 {recordIndex + 1:N0} 筆資料欄數不一致，無法安全轉換重複 key。";
+                        return false;
+                    }
+
+                    string key = record[keyIndex];
+                    if (string.IsNullOrEmpty(key) ||
+                        key.StartsWith(GridSafetyMissingKeyPrefix, StringComparison.Ordinal) ||
+                        !baselineNamedKeys.TryGetValue(key, out List<int>? keyIndices) ||
+                        keyIndices.Count <= 1)
+                    {
+                        continue;
+                    }
+
+                    int originalIndex = recordIndex - 1;
+                    if (!keyIndices.Contains(originalIndex))
+                    {
+                        error = $"重複 key「{key}」出現在第 {recordIndex + 1:N0} 列，但該列不是原始 PCK 匯出時的對應索引。為避免錯誤回填，已停止處理。";
+                        return false;
+                    }
+
+                    if (!seenDuplicateRows.TryGetValue(key, out HashSet<int>? seen))
+                    {
+                        seen = new HashSet<int>();
+                        seenDuplicateRows.Add(key, seen);
+                    }
+                    if (!seen.Add(originalIndex))
+                    {
+                        error = $"重複 key「{key}」的原始索引 {originalIndex} 被重複使用。";
+                        return false;
+                    }
+
+                    // GDRE v2.7.4 handles MissingKey rows by message index. Replacing
+                    // the duplicate key only in this temporary CSV lets each duplicate
+                    // row update its own message even when the user edited only one of
+                    // them. The user's original CSV and visible key column are untouched.
+                    record[keyIndex] = $"<!MissingKey:{originalIndex}:duplicate-key>";
+                    convertedRowCount++;
+                }
+
+                foreach (KeyValuePair<string, List<int>> duplicate in baselineNamedKeys)
+                {
+                    if (duplicate.Value.Count <= 1)
+                        continue;
+                    if (!seenDuplicateRows.TryGetValue(duplicate.Key, out HashSet<int>? seen) ||
+                        seen.Count != duplicate.Value.Count ||
+                        !seen.SetEquals(duplicate.Value))
+                    {
+                        error = $"CSV 中重複 key「{duplicate.Key}」的列數或原始位置已改變。為避免漏改或錯改訊息，請還原該重複 key 的原始資料列後再回填。";
+                        return false;
+                    }
+                }
+
+                // Avoid rewriting even the temporary CSV when no duplicate keys
+                // need conversion. This keeps the ordinary unique-key path byte-for-byte
+                // closer to the user's normalized CSV and avoids needless I/O.
+                if (convertedRowCount == 0)
+                    return true;
+
+                var output = new StringBuilder();
+                foreach (List<string> record in records)
+                {
+                    for (int column = 0; column < record.Count; column++)
+                    {
+                        if (column > 0)
+                            output.Append(',');
+                        output.Append(GridSafety_EscapeCsvField(record[column]));
+                    }
+                    output.AppendLine();
+                }
+
+                File.WriteAllText(csvPath, output.ToString(), new UTF8Encoding(false));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                error = $"將重複 key 轉換成索引時發生錯誤：{ex.Message}";
+                return false;
+            }
+        }
+
+        private static string GridSafety_EscapeCsvField(string value)
+        {
+            bool requiresQuotes = value.IndexOfAny(new[] { ',', '"', '\r', '\n' }) >= 0 ||
+                (value.Length > 0 && (char.IsWhiteSpace(value[0]) || char.IsWhiteSpace(value[^1])));
+            if (!requiresQuotes)
+                return value;
+            return "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
         }
 
         private void GridSafety_RunPatch(
@@ -926,10 +1202,13 @@ namespace GodotPCKExplorer.UI
             byte[]? encryptionKey,
             string temporaryDirectory,
             string originalCsvPath,
-            Dictionary<string, int> baselineNamedKeys,
+            Dictionary<string, List<int>> baselineNamedKeys,
+            Dictionary<int, int> baselineMissingKeyIndicesByRow,
             Dictionary<int, string> expectedByIndex,
             HashSet<int> baselineIndices,
-            int unresolvedKeyCount)
+            int unresolvedKeyCount,
+            int duplicateKeyGroups,
+            int duplicateKeyRows)
         {
             ProcessStartInfo patchInfo = FeatureCreateGdreProcessStartInfo(gdreExecutable);
             patchInfo.ArgumentList.Add("--headless");
@@ -966,8 +1245,8 @@ namespace GodotPCKExplorer.UI
 
                         GridSafety_VerifyPatchedTranslation(
                             gdreExecutable, outputPath, translationPath, locale, hintPath,
-                            encryptionKey, temporaryDirectory, baselineNamedKeys, expectedByIndex,
-                            baselineIndices, structureMessage,
+                            encryptionKey, temporaryDirectory, baselineNamedKeys, baselineMissingKeyIndicesByRow, expectedByIndex,
+                            baselineIndices, structureMessage, duplicateKeyGroups, duplicateKeyRows,
                             (verified, readbackMessage) =>
                             {
                                 if (!verified)
@@ -989,6 +1268,7 @@ namespace GodotPCKExplorer.UI
                                     $"目標語系：{locale}\r\n" +
                                     $"回讀比對：{expectedByIndex.Count:N0} 個原始訊息索引\r\n" +
                                     $"GDRE 無法還原原始名稱的 key：{unresolvedKeyCount:N0} 筆（以索引方式保留，逐筆回讀一致）\r\n" +
+                                    $"GDRE 同名 key 還原碰撞：{duplicateKeyGroups:N0} 組、{duplicateKeyRows:N0} 個獨立訊息索引（已按索引隔離回填）\r\n" +
                                     "PCK 結構：通過；目標 .translation 解壓與 MD5：通過\r\n" +
                                     "原始 PCK：未覆寫\r\n" +
                                     "注意：這是封包與翻譯資料驗證，尚未啟動遊戲測試執行時語系。\r\n\r\n" +
@@ -1009,10 +1289,13 @@ namespace GodotPCKExplorer.UI
             string hintPath,
             byte[]? encryptionKey,
             string temporaryDirectory,
-            IReadOnlyDictionary<string, int> baselineNamedKeys,
+            IReadOnlyDictionary<string, List<int>> baselineNamedKeys,
+            IReadOnlyDictionary<int, int> baselineMissingKeyIndicesByRow,
             IReadOnlyDictionary<int, string> expectedByIndex,
             IReadOnlySet<int> baselineIndices,
             string structureMessage,
+            int duplicateKeyGroups,
+            int duplicateKeyRows,
             Action<bool, string> completed)
         {
             string readbackDirectory = Path.Combine(temporaryDirectory, "semantic-readback");
@@ -1045,7 +1328,7 @@ namespace GodotPCKExplorer.UI
                     }
 
                     List<GridSafetyCsvRow> actualRows = GridSafety_ReadCsvRows(csvFiles[0], locale, out int actualRowCount);
-                    if (!GridSafety_MapEditedRows(actualRows, baselineNamedKeys, actualRowCount,
+                    if (!GridSafety_MapEditedRows(actualRows, baselineNamedKeys, baselineMissingKeyIndicesByRow, actualRowCount,
                         out Dictionary<int, string> actualByIndex, out HashSet<int> actualIndices, out string mapError))
                     {
                         completed(false, "新 PCK 回讀 CSV 的 key／索引無法對應原始清單：" + mapError);
@@ -1076,7 +1359,10 @@ namespace GodotPCKExplorer.UI
 
                     UserFixesTryDeleteDirectory(readbackDirectory);
                     completed(true,
-                        $"已用同一份 key hint 重新匯出，並依原始索引逐筆比對 {expectedByIndex.Count:N0} 筆翻譯；所有值一致。");
+                        $"已用同一份 key hint 重新匯出，並依原始索引逐筆比對 {expectedByIndex.Count:N0} 筆翻譯；所有值一致。" +
+                        (duplicateKeyRows > 0
+                            ? $" GDRE 同名 key 碰撞已按 {duplicateKeyGroups:N0} 組／{duplicateKeyRows:N0} 個獨立訊息索引逐筆回讀。"
+                            : string.Empty));
                 }
                 catch (Exception ex)
                 {
