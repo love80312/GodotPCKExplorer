@@ -1,31 +1,28 @@
 using System;
-using System.IO;
-using System.Diagnostics;
-using System.Runtime.CompilerServices;
-using System.Drawing;
-using System.Linq;
 using System.Collections.Generic;
-using System.Security.Cryptography;
-using System.Threading;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Windows.Forms;
 using GodotPCKExplorer.GlobalShared;
 
 namespace GodotPCKExplorer.UI
 {
     /// <summary>
-    /// Applies the final Explorer grid layout after all legacy Shown handlers have run,
-    /// and routes translation patching through GDRE resource generation followed by the
-    /// existing GodotPCKExplorer PCK writer. The original GDRE recovery/export command
-    /// remains unchanged and continues to produce CSV files.
+    /// Stabilizes the DataGridView column-header layout and integrates translation
+    /// patching with GDRE's supported --pck-patch + --patch-translations workflow.
+    /// GDRE compiles the .translation resource and updates project.godot; this
+    /// application verifies the generated PCK and the translation values read back by GDRE.
     /// </summary>
     public partial class ExplorerMainForm
     {
         private bool _runtimeStabilityInstalled;
-        private bool _runtimeGridLayoutApplying;
         private bool _runtimeHeaderHeightApplying;
-        private bool _runtimeHeaderUserResizing;
 
-#pragma warning disable CA2255 // This is a WinForms application module; installation waits for its main form.
+#pragma warning disable CA2255 // Defer WinForms setup until the main form is visible.
         [ModuleInitializer]
         internal static void InitializeRuntimeStability()
         {
@@ -37,9 +34,13 @@ namespace GodotPCKExplorer.UI
         {
             foreach (Form form in Application.OpenForms.Cast<Form>().ToArray())
             {
-                if (form is not ExplorerMainForm explorer || !explorer.Visible ||
-                    !explorer.IsHandleCreated || explorer.IsDisposed)
+                if (form is not ExplorerMainForm explorer ||
+                    !explorer.Visible ||
+                    !explorer.IsHandleCreated ||
+                    explorer.IsDisposed)
+                {
                     continue;
+                }
 
                 explorer.InstallRuntimeStability();
                 Application.Idle -= RuntimeStability_ApplicationIdle;
@@ -49,26 +50,22 @@ namespace GodotPCKExplorer.UI
 
         private void InstallRuntimeStability()
         {
-            if (_runtimeStabilityInstalled || IsDisposed || dataGridView1.IsDisposed ||
+            if (_runtimeStabilityInstalled ||
+                IsDisposed ||
+                dataGridView1.IsDisposed ||
                 cms_table_row.IsDisposed)
+            {
                 return;
+            }
 
             _runtimeStabilityInstalled = true;
 
-            // The legacy Shown/layout handlers can reapply fixed header sizing. Install after the
-            // initial form display so the final user-configured state wins.
-            dataGridView1.AllowUserToResizeColumns = true;
-            dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
-            dataGridView1.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
-            dataGridView1.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-
+            dataGridView1.FontChanged += RuntimeGrid_FontChanged;
             dataGridView1.ColumnHeadersHeightChanged += RuntimeGrid_ColumnHeadersHeightChanged;
-            dataGridView1.MouseDown += RuntimeGrid_MouseDown;
-            dataGridView1.MouseUp += RuntimeGrid_MouseUp;
-            dataGridView1.MouseCaptureChanged += RuntimeGrid_MouseCaptureChanged;
+            DpiChanged += RuntimeForm_DpiChanged;
 
-            // Font changes call ConfigureFeatureGridColumnWidths again. Reapply saved
-            // widths after the original menu action has completed.
+            // Install after existing font-menu handlers so this final measurement
+            // runs after the selected font and legacy layout handlers have completed.
             foreach (ToolStripMenuItem item in integrationToolStripMenuItem.DropDownItems.OfType<ToolStripMenuItem>())
             {
                 if (item.Text == "介面字型與大小..." || item.Text == "重設介面字型")
@@ -76,7 +73,7 @@ namespace GodotPCKExplorer.UI
             }
 
             ReplaceTranslationPatchMenuHandler();
-            RuntimeGrid_ApplySavedLayout();
+            RuntimeGrid_ApplyHeaderLayout();
         }
 
         private void ReplaceTranslationPatchMenuHandler()
@@ -89,26 +86,40 @@ namespace GodotPCKExplorer.UI
 
             if (patchItem == null)
             {
-                Program.Log("找不到既有的 CSV 翻譯修補選單；未安裝新的翻譯回填流程。");
+                Program.Log("找不到既有的 CSV 翻譯修補選單；沒有安裝 GDRE 整合式回填流程。");
                 return;
             }
 
-            // Remove only the previous application handler. The item and its existing
-            // context-menu enable/disable logic are retained.
             patchItem.Click -= UserFixesPatchTranslation_Click;
             patchItem.Click += RuntimeFixesPatchTranslation_Click;
-            patchItem.Text = "CSV → GDRE 產生 .translation → Explorer 建立新 PCK...";
-            patchItem.ToolTipText = "GDRE 負責讀取 CSV 並產生 .translation；GodotPCKExplorer 只替換所選 PCK 項目並重新封裝、驗證。";
+            patchItem.Text = "使用 CSV 修補翻譯（GDRE 官方整合式 PCK 修補）...";
+            patchItem.ToolTipText =
+                "GDRE 負責 CSV → .translation、同步處理可讀取的 project.godot 並建立新 PCK；完成後重新開啟封包、檢查 MD5 並回讀翻譯內容。";
         }
 
         private void RuntimeGrid_FontMenuClicked(object? sender, EventArgs e)
+        {
+            RuntimeGrid_QueueHeaderLayout();
+        }
+
+        private void RuntimeGrid_FontChanged(object? sender, EventArgs e)
+        {
+            RuntimeGrid_QueueHeaderLayout();
+        }
+
+        private void RuntimeForm_DpiChanged(object? sender, DpiChangedEventArgs e)
+        {
+            RuntimeGrid_QueueHeaderLayout();
+        }
+
+        private void RuntimeGrid_QueueHeaderLayout()
         {
             if (IsDisposed || !IsHandleCreated)
                 return;
 
             try
             {
-                BeginInvoke((Action)RuntimeGrid_ApplySavedLayout);
+                BeginInvoke((Action)RuntimeGrid_ApplyHeaderLayout);
             }
             catch (InvalidOperationException ex)
             {
@@ -116,134 +127,39 @@ namespace GodotPCKExplorer.UI
             }
         }
 
-        private void RuntimeGrid_ApplySavedLayout()
-        {
-            if (IsDisposed || dataGridView1.IsDisposed || dataGridView1.Columns.Count == 0)
-                return;
-
-            GUIConfig config = GUIConfig.Instance;
-            config.MainFormGridColumnWidths ??= new Dictionary<string, int>();
-            _runtimeGridLayoutApplying = true;
-            bool previousGridLayoutState = _userFixesApplyingGridLayout;
-            _userFixesApplyingGridLayout = true;
-            try
-            {
-                dataGridView1.AllowUserToResizeColumns = true;
-                dataGridView1.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
-                dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
-                dataGridView1.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
-                dataGridView1.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-
-                foreach (DataGridViewColumn column in dataGridView1.Columns)
-                {
-                    column.HeaderCell.Style.WrapMode = DataGridViewTriState.False;
-                    column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
-
-                    Font font = column.HeaderCell.Style.Font ??
-                        dataGridView1.ColumnHeadersDefaultCellStyle.Font ?? dataGridView1.Font;
-                    Padding padding = column.HeaderCell.Style.Padding;
-                    if (padding == Padding.Empty)
-                        padding = dataGridView1.ColumnHeadersDefaultCellStyle.Padding;
-
-                    Size measured = TextRenderer.MeasureText(
-                        column.HeaderText ?? string.Empty,
-                        font,
-                        new Size(4096, Math.Max(100, font.Height * 3)),
-                        TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-                    int measuredMinimum = checked(measured.Width + padding.Horizontal + 30);
-                    int standardMinimum = column.Name switch
-                    {
-                        "path" => 210,
-                        "offset" => 96,
-                        "size" => 70,
-                        "encrypted" => 84,
-                        "removal" => 98,
-                        "extension" => 84,
-                        _ => 56
-                    };
-                    int minimumWidth = Math.Max(column.MinimumWidth,
-                        Math.Max(standardMinimum, measuredMinimum));
-
-                    // Set a sufficient width before the new minimum to avoid a narrow
-                    // restored setting clipping CJK header text.
-                    if (column.Width < minimumWidth)
-                        column.Width = minimumWidth;
-                    column.MinimumWidth = minimumWidth;
-                    column.Resizable = DataGridViewTriState.True;
-                    column.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
-                }
-
-                bool manualPathWidth = config.MainFormGridPathColumnManualWidth;
-                if (dataGridView1.Columns.Contains("path"))
-                {
-                    DataGridViewColumn pathColumn = dataGridView1.Columns["path"]!;
-                    if (manualPathWidth)
-                    {
-                        pathColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
-                        if (config.MainFormGridColumnWidths.TryGetValue("path", out int savedPathWidth) && savedPathWidth > 0)
-                            pathColumn.Width = Math.Max(pathColumn.MinimumWidth, savedPathWidth);
-                    }
-                    else
-                    {
-                        pathColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-                        pathColumn.FillWeight = 100F;
-                    }
-                }
-
-                foreach (KeyValuePair<string, int> savedWidth in config.MainFormGridColumnWidths)
-                {
-                    if (savedWidth.Key == "path" && !manualPathWidth)
-                        continue;
-                    if (savedWidth.Value <= 0 || !dataGridView1.Columns.Contains(savedWidth.Key))
-                        continue;
-
-                    DataGridViewColumn column = dataGridView1.Columns[savedWidth.Key]!;
-                    column.Width = Math.Max(column.MinimumWidth, savedWidth.Value);
-                }
-
-                RuntimeGrid_ApplyHeaderHeight(Math.Max(
-                    config.MainFormGridHeaderHeight,
-                    RuntimeGrid_GetMinimumHeaderHeight()));
-                _userFixesPathColumnManualWidth = manualPathWidth;
-            }
-            finally
-            {
-                _userFixesApplyingGridLayout = previousGridLayoutState;
-                _runtimeGridLayoutApplying = false;
-            }
-
-            if (!_userFixesPathColumnManualWidth)
-                UserFixesFitPathColumnToAvailableWidth();
-
-            dataGridView1.Invalidate();
-        }
-
         private int RuntimeGrid_GetMinimumHeaderHeight()
         {
             int maximumTextHeight = 0;
+            int maximumVerticalPadding = dataGridView1.ColumnHeadersDefaultCellStyle.Padding.Vertical;
+
             foreach (DataGridViewColumn column in dataGridView1.Columns)
             {
                 if (!column.Visible || string.IsNullOrEmpty(column.HeaderText))
                     continue;
 
                 Font font = column.HeaderCell.Style.Font ??
-                    dataGridView1.ColumnHeadersDefaultCellStyle.Font ?? dataGridView1.Font;
+                    dataGridView1.ColumnHeadersDefaultCellStyle.Font ??
+                    dataGridView1.Font;
+
                 Size measured = TextRenderer.MeasureText(
                     column.HeaderText,
                     font,
                     new Size(4096, Math.Max(100, font.Height * 3)),
-                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    TextFormatFlags.SingleLine |
+                    TextFormatFlags.NoPadding |
+                    TextFormatFlags.NoPrefix);
+
+                Padding padding = column.HeaderCell.Style.Padding;
+                if (padding == Padding.Empty)
+                    padding = dataGridView1.ColumnHeadersDefaultCellStyle.Padding;
+
                 maximumTextHeight = Math.Max(maximumTextHeight, measured.Height);
+                maximumVerticalPadding = Math.Max(maximumVerticalPadding, padding.Vertical);
             }
 
-            int verticalPadding = dataGridView1.ColumnHeadersDefaultCellStyle.Padding.Vertical;
-            foreach (DataGridViewColumn column in dataGridView1.Columns)
-            {
-                if (column.Visible)
-                    verticalPadding = Math.Max(verticalPadding, column.HeaderCell.Style.Padding.Vertical);
-            }
-
-            return Math.Max(32, maximumTextHeight + verticalPadding + 8);
+            int existingMinimum = UserFixesGetMinimumGridHeaderHeight();
+            int measuredMinimum = maximumTextHeight + maximumVerticalPadding + 14;
+            return Math.Max(32, Math.Max(existingMinimum, measuredMinimum));
         }
 
         private void RuntimeGrid_ApplyHeaderHeight(int height)
@@ -251,15 +167,17 @@ namespace GodotPCKExplorer.UI
             if (dataGridView1.IsDisposed)
                 return;
 
-            int target = Math.Max(32, Math.Max(height, RuntimeGrid_GetMinimumHeaderHeight()));
-            if (dataGridView1.ColumnHeadersHeight == target)
-                return;
-
+            int minimum = RuntimeGrid_GetMinimumHeaderHeight();
+            // Match the original layout's sane upper bound so a damaged or manually
+            // edited settings.json value cannot request an invalid WinForms header size.
+            int target = Math.Clamp(Math.Max(32, Math.Max(height, minimum)), minimum, 160);
             _runtimeHeaderHeightApplying = true;
             try
             {
-                dataGridView1.ColumnHeadersHeight = target;
-                dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
+                if (dataGridView1.ColumnHeadersHeight != target)
+                    dataGridView1.ColumnHeadersHeight = target;
+
+                GUIConfig.Instance.MainFormGridHeaderHeight = target;
             }
             finally
             {
@@ -267,54 +185,50 @@ namespace GodotPCKExplorer.UI
             }
         }
 
+        private void RuntimeGrid_ApplyHeaderLayout()
+        {
+            if (IsDisposed || dataGridView1.IsDisposed || dataGridView1.Columns.Count == 0)
+                return;
+
+            dataGridView1.ColumnHeadersHeightSizeMode =
+                DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
+            dataGridView1.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            dataGridView1.ColumnHeadersDefaultCellStyle.Alignment =
+                DataGridViewContentAlignment.MiddleLeft;
+
+            foreach (DataGridViewColumn column in dataGridView1.Columns)
+            {
+                column.HeaderCell.Style.WrapMode = DataGridViewTriState.False;
+                column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            }
+
+            GUIConfig config = GUIConfig.Instance;
+            int target = Math.Max(
+                RuntimeGrid_GetMinimumHeaderHeight(),
+                Math.Max(config.MainFormGridHeaderHeight, dataGridView1.ColumnHeadersHeight));
+
+            // The default height is calculated from the actual header font, padding and
+            // current DPI. A stale/small value in settings.json can never clip the text.
+            // Existing manual height is not reduced during startup or font/DPI changes.
+            RuntimeGrid_ApplyHeaderHeight(target);
+            dataGridView1.Invalidate();
+        }
+
         private void RuntimeGrid_ColumnHeadersHeightChanged(object? sender, EventArgs e)
         {
-            if (_runtimeHeaderHeightApplying || _runtimeGridLayoutApplying || dataGridView1.IsDisposed)
+            if (_runtimeHeaderHeightApplying || IsDisposed || dataGridView1.IsDisposed)
                 return;
 
             int minimum = RuntimeGrid_GetMinimumHeaderHeight();
-            GUIConfig config = GUIConfig.Instance;
-            if (_runtimeHeaderUserResizing)
+            if (dataGridView1.ColumnHeadersHeight < minimum)
             {
-                if (dataGridView1.ColumnHeadersHeight < minimum)
-                    RuntimeGrid_ApplyHeaderHeight(minimum);
-                else
-                    config.MainFormGridHeaderHeight = dataGridView1.ColumnHeadersHeight;
+                RuntimeGrid_ApplyHeaderHeight(minimum);
                 return;
             }
 
-            // Other legacy layout methods still set a fixed 34–42px header. Treat those
-            // as layout resets, not as a user resize, and restore the persisted height.
-            int required = Math.Max(minimum, config.MainFormGridHeaderHeight);
-            if (dataGridView1.ColumnHeadersHeight < required)
-                RuntimeGrid_ApplyHeaderHeight(required);
-            else if (dataGridView1.ColumnHeadersHeight > config.MainFormGridHeaderHeight)
-                config.MainFormGridHeaderHeight = dataGridView1.ColumnHeadersHeight;
-        }
-
-        private void RuntimeGrid_MouseDown(object? sender, MouseEventArgs e)
-        {
-            if (e.Button == MouseButtons.Left && e.Y >= dataGridView1.ColumnHeadersHeight - 6 &&
-                e.Y <= dataGridView1.ColumnHeadersHeight + 6)
-                _runtimeHeaderUserResizing = true;
-        }
-
-        private void RuntimeGrid_MouseUp(object? sender, MouseEventArgs e)
-        {
-            if (!_runtimeHeaderUserResizing)
-                return;
-
-            _runtimeHeaderUserResizing = false;
-            RuntimeGrid_ColumnHeadersHeightChanged(sender, EventArgs.Empty);
-        }
-
-        private void RuntimeGrid_MouseCaptureChanged(object? sender, EventArgs e)
-        {
-            if (!_runtimeHeaderUserResizing || dataGridView1.Capture)
-                return;
-
-            _runtimeHeaderUserResizing = false;
-            RuntimeGrid_ColumnHeadersHeightChanged(sender, EventArgs.Empty);
+            // Preserve a manually adjusted height. The existing FormClosing handler
+            // writes this value to settings.json; no disk write occurs on every drag step.
+            GUIConfig.Instance.MainFormGridHeaderHeight = dataGridView1.ColumnHeadersHeight;
         }
 
         private void RuntimeFixesPatchTranslation_Click(object? sender, EventArgs e)
@@ -336,22 +250,37 @@ namespace GodotPCKExplorer.UI
             if (!translationVirtualPath.StartsWith("res://", StringComparison.OrdinalIgnoreCase) ||
                 translationVirtualPath.IndexOfAny(new[] { '*', '?', '[', ']' }) >= 0)
             {
-                Program.ShowMessage("所選翻譯資源沒有可安全對應的 res:// 路徑，或路徑包含 GDRE glob 保留字。", "翻譯修補路徑錯誤", MessageType.Warning);
+                Program.ShowMessage(
+                    "所選翻譯資源沒有可安全對應的 res:// 路徑，或路徑包含 GDRE glob 保留字。",
+                    "翻譯修補路徑錯誤",
+                    MessageType.Warning);
                 return;
             }
 
-            if (!pckReader.IsOpened || string.IsNullOrWhiteSpace(pckReader.PackPath) ||
-                !File.Exists(pckReader.PackPath) ||
-                !Path.GetExtension(pckReader.PackPath).Equals(".pck", StringComparison.OrdinalIgnoreCase) ||
-                pckReader.PCK_Embedded || pckReader.PCK_IsSparseBundle)
+            string sourcePackPath = pckReader.PackPath ?? string.Empty;
+            string sourceExtension = Path.GetExtension(sourcePackPath);
+            bool supportedInput = sourceExtension.Equals(".pck", StringComparison.OrdinalIgnoreCase) ||
+                sourceExtension.Equals(".exe", StringComparison.OrdinalIgnoreCase);
+
+            if (!pckReader.IsOpened ||
+                string.IsNullOrWhiteSpace(sourcePackPath) ||
+                !File.Exists(sourcePackPath) ||
+                !supportedInput ||
+                pckReader.PCK_IsSparseBundle)
             {
-                Program.ShowMessage("目前流程只支援一般、非嵌入式的 .pck 封包；EXE、APK／AAB、Sparse Bundle 暫不使用這個重建流程。", "翻譯修補格式限制", MessageType.Warning);
+                Program.ShowMessage(
+                    "GDRE CLI 的整合式翻譯修補支援一般 PCK 與含 PCK 的 EXE；目前不支援 APK／AAB／XAPK 或 Sparse Bundle。",
+                    "翻譯修補格式限制",
+                    MessageType.Warning);
                 return;
             }
 
-            if (!pckReader.Files.TryGetValue(translationVirtualPath, out _))
+            if (!pckReader.Files.ContainsKey(translationVirtualPath))
             {
-                Program.ShowMessage("所選 .translation 不在目前開啟的 PCK 索引中，已取消以避免替換錯誤檔案。", "翻譯資源不存在", MessageType.Warning);
+                Program.ShowMessage(
+                    "所選 .translation 不在目前開啟的封包索引中，已取消以避免更新錯誤資源。",
+                    "翻譯資源不存在",
+                    MessageType.Warning);
                 return;
             }
 
@@ -365,21 +294,26 @@ namespace GodotPCKExplorer.UI
                 Filter = "CSV 翻譯檔|*.csv|所有檔案|*.*",
                 CheckFileExists = true,
                 Multiselect = false,
-                InitialDirectory = Path.GetDirectoryName(pckReader.PackPath) ?? AppContext.BaseDirectory
+                InitialDirectory = Path.GetDirectoryName(sourcePackPath) ?? AppContext.BaseDirectory
             };
             if (csvDialog.ShowDialog(this) != DialogResult.OK)
                 return;
 
             string csvPath = Path.GetFullPath(csvDialog.FileName);
-            string? sourcePath = UserFixesTryGetSourceVirtualPathFromMetadata(csvPath)
-                ?? UserFixesFindRememberedTranslationSourcePath(csvPath)
-                ?? UserFixesPromptTranslationSourcePath(translationVirtualPath);
-            if (sourcePath == null)
+            string? sourceCsvVirtualPath =
+                UserFixesTryGetSourceVirtualPathFromMetadata(csvPath) ??
+                UserFixesFindRememberedTranslationSourcePath(csvPath) ??
+                UserFixesPromptTranslationSourcePath(translationVirtualPath);
+
+            if (sourceCsvVirtualPath == null)
                 return;
 
-            if (csvPath.Contains('=') || sourcePath.Contains('='))
+            if (csvPath.Contains('=') || sourceCsvVirtualPath.Contains('='))
             {
-                Program.ShowMessage("CSV 檔案路徑或 PCK 內部來源路徑包含等號（=），與 GDRE --patch-translations 的參數格式衝突。請先移動／更名。", "翻譯修補路徑限制", MessageType.Warning);
+                Program.ShowMessage(
+                    "CSV 本機路徑或 PCK 內部 CSV 路徑包含等號（=），與 GDRE --patch-translations 的參數格式衝突。請先移動或更名。",
+                    "翻譯修補路徑限制",
+                    MessageType.Warning);
                 return;
             }
 
@@ -391,21 +325,38 @@ namespace GodotPCKExplorer.UI
             catch (Exception ex)
             {
                 Program.Log(ex);
-                Program.ShowMessage($"無法讀取 CSV 標題或 key 欄位。\r\n{ex.Message}", "CSV 格式錯誤", MessageType.Error);
+                Program.ShowMessage(
+                    $"無法讀取 CSV 標題或 key 欄位。{Environment.NewLine}{ex.Message}",
+                    "CSV 格式錯誤",
+                    MessageType.Error);
+                return;
+            }
+
+            if (locales.Any(locale =>
+                locale.Equals("?plural", StringComparison.Ordinal) ||
+                locale.Equals("?context", StringComparison.Ordinal)))
+            {
+                Program.ShowMessage(
+                    "此 CSV 含有 Godot 4.6+ 的 ?plural 或 ?context 欄位。GDRE 目前的 patch_translations CSV parser 會把所有非空白欄位都當成語系欄位，無法安全保留這兩種資料；已停止回填，避免靜默改壞翻譯。",
+                    "CSV 格式尚未相容",
+                    MessageType.Warning);
                 return;
             }
 
             string? detectedLocale = UserFixesGetLocaleFromTranslationPath(translationVirtualPath);
             string? selectedLocale = detectedLocale == null
                 ? (locales.Count == 1 ? locales[0] : null)
-                : locales.FirstOrDefault(locale => locale.Equals(detectedLocale, StringComparison.OrdinalIgnoreCase));
+                : locales.FirstOrDefault(locale =>
+                    locale.Equals(detectedLocale, StringComparison.OrdinalIgnoreCase));
+
             if (selectedLocale == null)
             {
                 Program.ShowMessage(
                     (detectedLocale == null
                         ? "無法從所選 .translation 檔名判斷語系，且 CSV 含有多個語系欄位。"
                         : $"所選資源的語系為「{detectedLocale}」，但 CSV 沒有完全相同的語系欄位。") +
-                    "\r\n\r\nCSV 語系：" + string.Join(", ", locales),
+                    Environment.NewLine + Environment.NewLine +
+                    "CSV 語系：" + string.Join(", ", locales),
                     "無法判定目標語系",
                     MessageType.Warning);
                 return;
@@ -413,7 +364,12 @@ namespace GodotPCKExplorer.UI
 
             DialogResult confirm = MessageBox.Show(
                 this,
-                $"來源 PCK：\r\n{pckReader.PackPath}\r\n\r\n替換項目：\r\n{translationVirtualPath}\r\n\r\n目標語系：{selectedLocale}\r\nCSV 來源：{sourcePath}\r\n\r\n流程：GDRE 只產生 .translation；GodotPCKExplorer 替換同一路徑並建立新 PCK。\r\n原始 PCK 不會被覆寫。\r\n\r\n是否繼續？",
+                $"來源封包：{Environment.NewLine}{sourcePackPath}{Environment.NewLine}{Environment.NewLine}" +
+                $"替換項目：{Environment.NewLine}{translationVirtualPath}{Environment.NewLine}{Environment.NewLine}" +
+                $"目標語系：{selectedLocale}{Environment.NewLine}" +
+                $"CSV 來源：{sourceCsvVirtualPath}{Environment.NewLine}{Environment.NewLine}" +
+                "流程：GDRE 依官方整合式流程編譯 CSV、更新 project.godot 並建立新 PCK。" +
+                Environment.NewLine + "原始封包不會被覆寫。是否繼續？",
                 "確認翻譯回填目標",
                 MessageBoxButtons.OKCancel,
                 MessageBoxIcon.Information,
@@ -434,22 +390,28 @@ namespace GodotPCKExplorer.UI
                 }
                 catch (Exception ex)
                 {
-                    Program.ShowMessage($"AES-256 金鑰格式錯誤。\r\n{ex.Message}", "加密金鑰錯誤", MessageType.Error);
+                    Program.ShowMessage(
+                        $"AES-256 金鑰格式錯誤。{Environment.NewLine}{ex.Message}",
+                        "加密金鑰錯誤",
+                        MessageType.Error);
                     return;
                 }
 
                 if (encryptionKey is not { Length: 32 })
                 {
-                    Program.ShowMessage("此 PCK 含有加密資料，必須提供 64 個十六進位字元的 AES-256 金鑰。", "缺少加密金鑰", MessageType.Warning);
+                    Program.ShowMessage(
+                        "此封包含有加密資料，必須提供 64 個十六進位字元的 AES-256 金鑰。",
+                        "缺少加密金鑰",
+                        MessageType.Warning);
                     return;
                 }
             }
 
-            string packDirectory = Path.GetDirectoryName(pckReader.PackPath) ?? AppContext.BaseDirectory;
-            string packName = Path.GetFileNameWithoutExtension(pckReader.PackPath);
+            string packDirectory = Path.GetDirectoryName(sourcePackPath) ?? AppContext.BaseDirectory;
+            string packName = Path.GetFileNameWithoutExtension(sourcePackPath);
             using var outputDialog = new SaveFileDialog
             {
-                Title = "將替換翻譯後的 PCK 另存新檔",
+                Title = "將翻譯修補後的 PCK 另存新檔",
                 Filter = "Godot PCK 封包|*.pck",
                 DefaultExt = "pck",
                 AddExtension = true,
@@ -461,25 +423,29 @@ namespace GodotPCKExplorer.UI
                 return;
 
             string outputPath = Path.GetFullPath(outputDialog.FileName);
-            if (string.Equals(outputPath, Path.GetFullPath(pckReader.PackPath), StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(outputPath, Path.GetFullPath(sourcePackPath), StringComparison.OrdinalIgnoreCase))
             {
-                Program.ShowMessage("輸出 PCK 不可與原始封包相同。", "翻譯修補路徑錯誤", MessageType.Warning);
+                Program.ShowMessage("輸出 PCK 不可與來源封包相同。", "翻譯修補路徑錯誤", MessageType.Warning);
                 return;
             }
 
-            string temporaryDirectory = Path.Combine(GlobalConstants.TempPath,
-                "GDRE_TranslationCompile_" + Guid.NewGuid().ToString("N"));
+            string temporaryDirectory = Path.Combine(
+                GlobalConstants.TempPath,
+                "GDRE_TranslationPatch_" + Guid.NewGuid().ToString("N"));
+
             try
             {
                 Directory.CreateDirectory(temporaryDirectory);
+                string normalizedCsvPath = Path.Combine(temporaryDirectory, Path.GetFileNameWithoutExtension(csvPath) + ".utf8.csv");
+                RuntimeFixesWriteUtf8WithoutBom(csvPath, normalizedCsvPath);
+
                 ProcessStartInfo startInfo = FeatureCreateGdreProcessStartInfo(executable);
                 startInfo.ArgumentList.Add("--headless");
-                // Deliberately use --pck, not --pck-patch. GDRE performs only the
-                // CSV-to-Translation resource conversion; Explorer writes the PCK.
-                startInfo.ArgumentList.Add($"--pck={pckReader.PackPath}");
-                startInfo.ArgumentList.Add($"--patch-translations={csvPath}={sourcePath}");
+                startInfo.ArgumentList.Add($"--pck-patch={sourcePackPath}");
+                startInfo.ArgumentList.Add($"--patch-translations={normalizedCsvPath}={sourceCsvVirtualPath}");
                 startInfo.ArgumentList.Add($"--locales={selectedLocale}");
-                startInfo.ArgumentList.Add($"--output={temporaryDirectory}");
+                startInfo.ArgumentList.Add($"--output={outputPath}");
+
                 if (encryptionKey is { Length: 32 })
                     startInfo.ArgumentList.Add($"--key={Convert.ToHexString(encryptionKey)}");
 
@@ -488,269 +454,326 @@ namespace GodotPCKExplorer.UI
                     if (exitCode != 0)
                     {
                         Program.ShowMessage(
-                            $"GDRE 將 CSV 編譯成 .translation 失敗，結束代碼：{exitCode}。\r\n暫存輸出保留於：\r\n{temporaryDirectory}\r\n請查看 GDRE 記錄。",
-                            "GDRE 翻譯資源產生失敗",
+                            $"GDRE 官方整合式翻譯修補失敗，結束代碼：{exitCode}。" +
+                            $"{Environment.NewLine}暫存 CSV 與診斷資料保留於：{Environment.NewLine}{temporaryDirectory}" +
+                            $"{Environment.NewLine}請查看主控台／程式記錄。",
+                            "GDRE 翻譯修補失敗",
                             MessageType.Error);
                         return;
                     }
 
-                    string relativeTranslationPath = translationVirtualPath["res://".Length..]
-                        .Replace('/', Path.DirectorySeparatorChar);
-                    string generatedTranslationPath = Path.GetFullPath(Path.Combine(temporaryDirectory, relativeTranslationPath));
-                    string normalizedRoot = Path.GetFullPath(temporaryDirectory) + Path.DirectorySeparatorChar;
-                    if (!generatedTranslationPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase) ||
-                        !File.Exists(generatedTranslationPath) || new FileInfo(generatedTranslationPath).Length == 0)
+                    if (!File.Exists(outputPath) || new FileInfo(outputPath).Length == 0)
                     {
-                        string[] available = Directory.GetFiles(temporaryDirectory, "*.translation", SearchOption.AllDirectories);
                         Program.ShowMessage(
-                            $"GDRE 結束代碼為 0，但沒有在所選資源的原始路徑產生非空 .translation。\r\n目標：{translationVirtualPath}\r\n預期位置：{generatedTranslationPath}\r\nGDRE 產生的翻譯檔：{available.Length}\r\n暫存輸出保留於：{temporaryDirectory}",
-                            "翻譯資源路徑不符",
+                            $"GDRE 回報成功，但沒有產生非空 PCK：{Environment.NewLine}{outputPath}" +
+                            $"{Environment.NewLine}診斷資料保留於：{temporaryDirectory}",
+                            "翻譯 PCK 輸出異常",
                             MessageType.Warning);
                         return;
                     }
 
-                    UserFixesRememberTranslationSourcePath(csvPath, sourcePath);
-                    RuntimeFixesBuildAndVerifyPck(
-                        generatedTranslationPath,
-                        temporaryDirectory,
-                        translationVirtualPath,
+                    RuntimeFixesVerifyPckStructure(
                         outputPath,
+                        translationVirtualPath,
                         encryptionKey,
-                        (verified, message) =>
+                        (structureVerified, structureMessage) =>
                         {
-                            if (verified)
+                            if (!structureVerified)
                             {
                                 Program.ShowMessage(
-                                    $"翻譯回填完成。\r\n\r\nGDRE：CSV 已產生 .translation\r\nGodotPCKExplorer：已替換相同的 PCK 路徑\r\n驗證：重新開啟新 PCK、解壓目標翻譯並比較 SHA-256，一致\r\n語系：{selectedLocale}\r\n{message}\r\n\r\n新 PCK：\r\n{outputPath}",
-                                    "翻譯 PCK 建立及驗證成功",
-                                    MessageType.Info);
-                                UserFixesTryDeleteDirectory(temporaryDirectory);
-                                UserFixesOpenContainingDirectory(outputPath);
-                            }
-                            else
-                            {
-                                Program.ShowMessage(
-                                    $"新 PCK 未通過驗證，不可取代原始封包。\r\n\r\n原因：{message}\r\n新 PCK：\r\n{outputPath}\r\nGDRE 暫存資源：\r\n{temporaryDirectory}",
-                                    "翻譯 PCK 驗證失敗",
+                                    $"GDRE 已建立輸出檔，但 PCK 結構／目標資源驗證未通過。" +
+                                    $"{Environment.NewLine}{Environment.NewLine}{structureMessage}" +
+                                    $"{Environment.NewLine}{Environment.NewLine}請勿用此檔取代原始封包。" +
+                                    $"{Environment.NewLine}診斷資料保留於：{temporaryDirectory}",
+                                    "翻譯 PCK 結構驗證失敗",
                                     MessageType.Warning);
+                                return;
                             }
+
+                            UserFixesRememberTranslationSourcePath(csvPath, sourceCsvVirtualPath);
+                            UserFixesVerifyPatchedPck(
+                                executable,
+                                outputPath,
+                                translationVirtualPath,
+                                selectedLocale,
+                                csvPath,
+                                encryptionKey,
+                                (semanticVerified, semanticMessage) =>
+                                {
+                                    if (semanticVerified)
+                                    {
+                                        UserFixesTryDeleteDirectory(temporaryDirectory);
+                                        Program.ShowMessage(
+                                            $"GDRE 官方整合式回填完成。{Environment.NewLine}{Environment.NewLine}" +
+                                            $"目標語系：{selectedLocale}{Environment.NewLine}" +
+                                            "PCK 結構：通過（原始項目均保留）" + Environment.NewLine +
+                                            "目標翻譯：通過（PCK 解壓及 MD5 檢查）" + Environment.NewLine +
+                                            "翻譯文字：通過（GDRE 重新匯出後與 CSV 比對）" + Environment.NewLine +
+                                            "project.godot：由 GDRE 官方流程處理（若封包含有可讀取的專案設定）" + Environment.NewLine +
+                                            "注意：這是封包與翻譯資料驗證，不代表已啟動遊戲測試執行時語系。" + Environment.NewLine +
+                                            $"{semanticMessage}{Environment.NewLine}{Environment.NewLine}" +
+                                            $"新 PCK：{Environment.NewLine}{outputPath}",
+                                            "翻譯 PCK 建立及驗證完成",
+                                            MessageType.Info);
+                                    }
+                                    else
+                                    {
+                                        Program.ShowMessage(
+                                            $"PCK 結構與目標資源 MD5 已通過，但 GDRE 回讀 CSV 的文字比對未通過。" +
+                                            $"{Environment.NewLine}{Environment.NewLine}原因：{semanticMessage}" +
+                                            $"{Environment.NewLine}{Environment.NewLine}" +
+                                            $"新 PCK 保留於：{Environment.NewLine}{outputPath}" +
+                                            $"{Environment.NewLine}正規化 CSV 保留於：{temporaryDirectory}" +
+                                            $"{Environment.NewLine}請勿先取代原始封包。",
+                                            "翻譯文字尚未驗證成功",
+                                            MessageType.Warning);
+                                    }
+
+                                    UserFixesOpenContainingDirectory(outputPath);
+                                });
                         });
                 });
             }
             catch (Exception ex)
             {
                 Program.Log(ex);
-                Program.ShowMessage($"無法啟動 GDRE 翻譯資源產生流程。\r\n{ex.Message}\r\n暫存位置：{temporaryDirectory}", "CSV 翻譯修補失敗", MessageType.Error);
+                Program.ShowMessage(
+                    $"無法執行 GDRE 翻譯修補。{Environment.NewLine}{ex.Message}" +
+                    $"{Environment.NewLine}暫存資料保留於：{temporaryDirectory}",
+                    "CSV 翻譯修補失敗",
+                    MessageType.Error);
             }
         }
 
-        private void RuntimeFixesBuildAndVerifyPck(
-            string generatedTranslationPath,
-            string generatedRoot,
-            string translationVirtualPath,
+        private static void RuntimeFixesWriteUtf8WithoutBom(string sourcePath, string destinationPath)
+        {
+            using var input = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            Span<byte> signature = stackalloc byte[4];
+            int signatureLength = input.Read(signature);
+
+            if (signatureLength == 4 &&
+                ((signature[0] == 0x00 && signature[1] == 0x00 && signature[2] == 0xFE && signature[3] == 0xFF) ||
+                 (signature[0] == 0xFF && signature[1] == 0xFE && signature[2] == 0x00 && signature[3] == 0x00)))
+            {
+                throw new InvalidDataException(
+                    "CSV 使用 UTF-32 編碼。Godot/GDRE 翻譯 CSV 應使用 UTF-8；請以 UTF-8 重新儲存。");
+            }
+
+            if (signatureLength >= 2 &&
+                ((signature[0] == 0xFF && signature[1] == 0xFE) ||
+                 (signature[0] == 0xFE && signature[1] == 0xFF)))
+            {
+                throw new InvalidDataException(
+                    "CSV 使用 UTF-16 編碼。Godot/GDRE 翻譯 CSV 應使用 UTF-8；請以 UTF-8 重新儲存。");
+            }
+
+            bool hasUtf8Bom = signatureLength >= 3 &&
+                signature[0] == 0xEF && signature[1] == 0xBB && signature[2] == 0xBF;
+
+            input.Position = hasUtf8Bom ? 3 : 0;
+
+            // Godot's current CSV localization documentation specifies UTF-8 without
+            // BOM. Accept a UTF-8 BOM from spreadsheet editors, strip it, and reject
+            // invalid UTF-8 instead of silently replacing bytes with U+FFFD.
+            using var reader = new StreamReader(
+                input,
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
+                detectEncodingFromByteOrderMarks: false,
+                bufferSize: 64 * 1024,
+                leaveOpen: false);
+            using var output = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            using var writer = new StreamWriter(
+                output,
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+                bufferSize: 64 * 1024,
+                leaveOpen: false);
+
+            char[] buffer = new char[64 * 1024];
+            int read;
+            while ((read = reader.Read(buffer, 0, buffer.Length)) > 0)
+                writer.Write(buffer, 0, read);
+        }
+
+        private void RuntimeFixesVerifyPckStructure(
             string outputPath,
+            string translationVirtualPath,
             byte[]? encryptionKey,
             Action<bool, string> completed)
         {
-            bool packSucceeded = false;
-            string packError = string.Empty;
+            string verifyDirectory = Path.Combine(
+                GlobalConstants.TempPath,
+                "GDRE_PckStructureVerify_" + Guid.NewGuid().ToString("N"));
+
+            bool verified = false;
+            string message = string.Empty;
+            string? keyHex = encryptionKey is { Length: 32 }
+                ? Convert.ToHexString(encryptionKey)
+                : null;
+
             try
             {
-                if (!pckReader.Files.TryGetValue(translationVirtualPath, out PCKReaderFile? originalTarget))
-                {
-                    completed(false, "重新建立封包前，來源 PCK 已沒有原始目標翻譯項目。");
-                    return;
-                }
-
-                string? keyHex = encryptionKey is { Length: 32 }
-                    ? Convert.ToHexString(encryptionKey)
-                    : null;
-
-                // Dictionary creation, MD5 calculation, and all source PCK block reads
-                // run under the existing cancellable progress worker, not the UI thread.
+                Directory.CreateDirectory(verifyDirectory);
                 Program.DoTaskWithProgressBar(token =>
                 {
                     try
                     {
                         if (token.IsCancellationRequested)
                         {
-                            packError = "PCK 封裝已取消。";
+                            message = "PCK 結構驗證已取消。";
                             return;
                         }
 
-                        var replacement = new PCKPackerRegularFile(generatedTranslationPath, generatedRoot);
-                        replacement.UpdateFileInfo(pckReader.PCK_Version);
-                        if (!string.Equals(replacement.Path, translationVirtualPath, StringComparison.Ordinal))
+                        using var verifyReader = new PCKReader();
+                        PCKReaderEncryptionKeyResult GetVerifyKey() => new()
                         {
-                            packError = $"GDRE 產生檔案的封包路徑為「{replacement.Path}」，與右鍵選取的「{translationVirtualPath}」不同；已停止，沒有替換其他項目。";
+                            Key = keyHex
+                        };
+
+                        bool opened = verifyReader.OpenFile(
+                            outputPath,
+                            show_NotPCKError: false,
+                            logFileNamesProgress: false,
+                            getEncryptionKey: GetVerifyKey,
+                            cancellationToken: token);
+
+                        if (!opened)
+                        {
+                            message = "新 PCK 無法由 GodotPCKExplorer 重新開啟。";
                             return;
                         }
 
-                        // Preserve the original target entry's per-file encryption flag.
-                        // All other entries remain PCKPackerPCKFile objects and are copied
-                        // as encoded blocks, without extracting the entire source PCK.
-                        replacement.IsEncrypted = originalTarget.IsEncrypted;
-                        var files = new Dictionary<string, PCKPackerFile>(pckReader.Files.Count, StringComparer.Ordinal);
-                        foreach (KeyValuePair<string, PCKReaderFile> entry in pckReader.Files)
+                        if (verifyReader.PCK_Version != pckReader.PCK_Version)
+                        {
+                            message = $"新 PCK 版本不一致。來源：{pckReader.PCK_Version}；輸出：{verifyReader.PCK_Version}。";
+                            return;
+                        }
+
+                        if (verifyReader.Files.Count < pckReader.Files.Count)
+                        {
+                            message = $"新 PCK 的項目數少於來源封包。來源：{pckReader.Files.Count:N0}；輸出：{verifyReader.Files.Count:N0}。";
+                            return;
+                        }
+
+                        if (pckReader.IsEncrypted && !verifyReader.IsEncrypted)
+                        {
+                            message = "來源封包含有加密資料，但新 PCK 未保留加密狀態。";
+                            return;
+                        }
+
+                        if (pckReader.IsEncryptedIndex && !verifyReader.IsEncryptedIndex)
+                        {
+                            message = "來源封包使用加密索引，但新 PCK 未保留索引加密狀態。";
+                            return;
+                        }
+
+                        foreach (string originalPath in pckReader.Files.Keys)
                         {
                             if (token.IsCancellationRequested)
                             {
-                                packError = "整理原始 PCK 項目時已取消。";
+                                message = "檢查原始 PCK 項目時已取消。";
                                 return;
                             }
-                            files.Add(entry.Key, new PCKPackerPCKFile(entry.Value));
-                        }
-                        files[translationVirtualPath] = replacement;
 
-                        packSucceeded = PCKActions.Pack(
-                            files.Values,
-                            outputPath,
-                            pckReader.PCK_Version.ToString(),
-                            alignment: 16,
-                            embed: false,
-                            encKey: keyHex,
-                            encIndex: pckReader.IsEncryptedIndex,
+                            if (!verifyReader.Files.ContainsKey(originalPath))
+                            {
+                                message = $"新 PCK 缺少原始項目：{originalPath}";
+                                return;
+                            }
+                        }
+
+                        if (!pckReader.Files.TryGetValue(
+                            translationVirtualPath,
+                            out PCKReaderFile? originalTranslation))
+                        {
+                            message = $"來源 PCK 找不到原始翻譯項目：{translationVirtualPath}";
+                            return;
+                        }
+
+                        if (!verifyReader.Files.TryGetValue(
+                            translationVirtualPath,
+                            out PCKReaderFile? patchedTranslation))
+                        {
+                            message = $"新 PCK 索引中找不到目標翻譯：{translationVirtualPath}";
+                            return;
+                        }
+
+                        if (originalTranslation.IsEncrypted != patchedTranslation.IsEncrypted)
+                        {
+                            message = "目標 .translation 的單檔加密旗標與來源不一致。";
+                            return;
+                        }
+
+                        if (patchedTranslation.Size <= 0)
+                        {
+                            message = "新 PCK 的目標 .translation 是空資源。";
+                            return;
+                        }
+
+                        foreach (string projectConfigPath in new[] { "res://project.godot", "res://project.binary" })
+                        {
+                            if (pckReader.Files.ContainsKey(projectConfigPath) &&
+                                !verifyReader.Files.ContainsKey(projectConfigPath))
+                            {
+                                message = $"新 PCK 缺少原始專案設定檔：{projectConfigPath}";
+                                return;
+                            }
+                        }
+
+                        bool extracted = verifyReader.ExtractFiles(
+                            new[] { translationVirtualPath },
+                            out List<string> extractedFiles,
+                            out List<string> failedFiles,
+                            verifyDirectory,
+                            overwriteExisting: true,
+                            checkMD5: true,
+                            getEncryptionKey: GetVerifyKey,
+                            noKeyMode: PCKExtractNoEncryptionKeyMode.Cancel,
                             cancellationToken: token);
+
+                        if (!extracted || failedFiles.Count != 0 || extractedFiles.Count != 1)
+                        {
+                            message =
+                                $"目標翻譯無法解壓或 MD5 檢查失敗。成功：{extractedFiles.Count}，失敗：{failedFiles.Count}。";
+                            return;
+                        }
+
+                        string expectedPath = Path.Combine(
+                            verifyDirectory,
+                            translationVirtualPath["res://".Length..]
+                                .Replace('/', Path.DirectorySeparatorChar));
+                        string actualPath = File.Exists(expectedPath)
+                            ? expectedPath
+                            : extractedFiles.FirstOrDefault(File.Exists) ?? string.Empty;
+
+                        if (string.IsNullOrWhiteSpace(actualPath) || !File.Exists(actualPath))
+                        {
+                            message = "PCKReader 回報解壓成功，但找不到實際輸出的 .translation 檔案。";
+                            return;
+                        }
+
+                        verified = true;
+                        message =
+                            $"新 PCK 已重新開啟，保留原始 {pckReader.Files.Count:N0} 個項目；" +
+                            $"目標資源大小 {patchedTranslation.Size:N0} bytes，解壓及 PCK MD5 檢查通過。";
                     }
                     catch (Exception ex)
                     {
-                        packError = ex.Message;
+                        message = $"PCK 結構／解壓驗證發生例外：{ex.Message}";
                         Program.Log(ex);
                     }
                 }, this);
 
-                if (!packSucceeded || !File.Exists(outputPath) || new FileInfo(outputPath).Length == 0)
-                {
-                    completed(false, packError.Length == 0
-                        ? "GodotPCKExplorer PCK 封裝失敗或沒有產生非空輸出檔。"
-                        : packError);
-                    return;
-                }
-
-                string verifyDirectory = Path.Combine(GlobalConstants.TempPath,
-                    "PCK_TranslationVerify_" + Guid.NewGuid().ToString("N"));
-                bool verifySucceeded = false;
-                string verifyMessage = string.Empty;
-                try
-                {
-                    Directory.CreateDirectory(verifyDirectory);
-                    Program.DoTaskWithProgressBar(token =>
-                    {
-                        try
-                        {
-                            if (token.IsCancellationRequested)
-                            {
-                                verifyMessage = "新 PCK 回讀驗證已取消。";
-                                return;
-                            }
-
-                            using var verifyReader = new PCKReader();
-                            PCKReaderEncryptionKeyResult GetVerifyKey() => new()
-                            {
-                                Key = keyHex
-                            };
-
-                            bool opened = verifyReader.OpenFile(
-                                outputPath,
-                                show_NotPCKError: false,
-                                logFileNamesProgress: false,
-                                getEncryptionKey: GetVerifyKey,
-                                cancellationToken: token);
-                            if (!opened)
-                            {
-                                verifyMessage = "新 PCK 無法由 GodotPCKExplorer 重新開啟；索引／封包結構驗證失敗。";
-                                return;
-                            }
-
-                            if (verifyReader.PCK_Version != pckReader.PCK_Version ||
-                                verifyReader.Files.Count != pckReader.Files.Count)
-                            {
-                                verifyMessage =
-                                    $"新 PCK 的版本或檔案數量與來源不一致。來源：{pckReader.PCK_Version}／{pckReader.Files.Count:N0}，新檔：{verifyReader.PCK_Version}／{verifyReader.Files.Count:N0}。";
-                                return;
-                            }
-
-                            if (!verifyReader.Files.TryGetValue(translationVirtualPath, out PCKReaderFile? patchedTranslation))
-                            {
-                                verifyMessage = $"新 PCK 索引中找不到替換後的翻譯項目：{translationVirtualPath}。";
-                                return;
-                            }
-
-                            long generatedLength = new FileInfo(generatedTranslationPath).Length;
-                            if (patchedTranslation.Size != generatedLength)
-                            {
-                                verifyMessage =
-                                    $"新 PCK 翻譯項目大小不一致。GDRE 產生：{generatedLength:N0} bytes；PCK 索引：{patchedTranslation.Size:N0} bytes。";
-                                return;
-                            }
-
-                            bool extracted = verifyReader.ExtractFiles(
-                                new[] { translationVirtualPath },
-                                out List<string> extractedFiles,
-                                out List<string> failedFiles,
-                                verifyDirectory,
-                                overwriteExisting: true,
-                                checkMD5: true,
-                                getEncryptionKey: GetVerifyKey,
-                                noKeyMode: PCKExtractNoEncryptionKeyMode.Cancel,
-                                cancellationToken: token);
-
-                            if (!extracted || failedFiles.Count != 0 || extractedFiles.Count != 1)
-                            {
-                                verifyMessage =
-                                    $"新 PCK 的翻譯資源無法成功解壓／MD5 檢查。成功：{extractedFiles.Count}，失敗：{failedFiles.Count}。";
-                                return;
-                            }
-
-                            string expectedExtractedPath = Path.Combine(
-                                verifyDirectory,
-                                translationVirtualPath["res://".Length..].Replace('/', Path.DirectorySeparatorChar));
-                            string actualExtractedPath = File.Exists(expectedExtractedPath)
-                                ? expectedExtractedPath
-                                : extractedFiles.FirstOrDefault(File.Exists) ?? string.Empty;
-                            if (string.IsNullOrEmpty(actualExtractedPath) || !File.Exists(actualExtractedPath))
-                            {
-                                verifyMessage = "PCKReader 回報解壓成功，但找不到實際輸出的翻譯檔案。";
-                                return;
-                            }
-
-                            byte[] sourceHash = RuntimeFixesComputeSha256(generatedTranslationPath);
-                            byte[] packedHash = RuntimeFixesComputeSha256(actualExtractedPath);
-                            if (!CryptographicOperations.FixedTimeEquals(sourceHash, packedHash))
-                            {
-                                verifyMessage = "新 PCK 解壓出的 .translation 與 GDRE 產生的檔案 SHA-256 不一致。";
-                                return;
-                            }
-
-                            verifySucceeded = true;
-                            verifyMessage =
-                                $"已保留原始 {pckReader.Files.Count:N0} 個 PCK 項目，只替換「{translationVirtualPath}」。目標資源大小 {generatedLength:N0} bytes；解壓後 SHA-256 完全一致。";
-                        }
-                        catch (Exception ex)
-                        {
-                            verifyMessage = $"新 PCK 回讀／解壓驗證發生例外：{ex.Message}";
-                            Program.Log(ex);
-                        }
-                    }, this);
-
-                    completed(verifySucceeded, verifyMessage);
-                }
-                finally
-                {
-                    UserFixesTryDeleteDirectory(verifyDirectory);
-                }
+                completed(verified, message);
             }
             catch (Exception ex)
             {
                 Program.Log(ex);
-                completed(false, $"建立或驗證新 PCK 時發生例外：{ex.Message}");
+                completed(false, $"無法啟動 PCK 結構驗證：{ex.Message}");
             }
-        }
-
-        private static byte[] RuntimeFixesComputeSha256(string path)
-        {
-            using FileStream stream = File.OpenRead(path);
-            return SHA256.HashData(stream);
+            finally
+            {
+                UserFixesTryDeleteDirectory(verifyDirectory);
+            }
         }
     }
 }
