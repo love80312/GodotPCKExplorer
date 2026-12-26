@@ -19,6 +19,7 @@ namespace GodotPCKExplorer.UI
         private bool _userFixesApplyingGridLayout;
         private bool _userFixesPathColumnManualWidth;
         private bool _userFixesPathFitPending;
+        private bool _userFixesApplyingHeaderHeight;
 
         // Apply after the existing Shown handlers have finished configuring the grid.
         // The base call raises Shown, so the feature layout is settled before we restore
@@ -51,7 +52,7 @@ namespace GodotPCKExplorer.UI
 
             var patchTranslationItem = new ToolStripMenuItem("使用 CSV 修補翻譯並輸出 .translation／新 PCK...")
             {
-                ToolTipText = "選取編輯後的 CSV 與語系，使用 GDRE 原生 Patch Translations 流程產生翻譯資源或新 PCK。"
+                ToolTipText = "依右鍵選取的 .translation 自動判定單一目標語系，只更新該語系；可輸出翻譯資源或另存新 PCK。"
             };
             patchTranslationItem.Click += UserFixesPatchTranslation_Click;
 
@@ -87,10 +88,35 @@ namespace GodotPCKExplorer.UI
             cms_table_row.Items.Insert(0, copyFileNameItem);
 
             dataGridView1.ColumnWidthChanged += UserFixesGrid_ColumnWidthChanged;
+            dataGridView1.ColumnHeadersHeightChanged += UserFixesGrid_ColumnHeadersHeightChanged;
             dataGridView1.Resize += UserFixesGrid_Resize;
             FormClosing += UserFixesSaveGridLayout;
 
+            // Font selection/reset runs ConfigureFeatureGridColumnWidths again, which
+            // previously reset header sizing, wrapping and saved column widths. Reapply
+            // this layout after the existing menu handlers have completed.
+            foreach (ToolStripMenuItem item in integrationToolStripMenuItem.DropDownItems.OfType<ToolStripMenuItem>())
+            {
+                if (item.Text == "介面字型與大小..." || item.Text == "重設介面字型")
+                    item.Click += UserFixesFontMenu_Click;
+            }
+
             UserFixesApplyGridLayout();
+        }
+
+        private void UserFixesFontMenu_Click(object? sender, EventArgs e)
+        {
+            if (IsDisposed || !IsHandleCreated)
+                return;
+
+            try
+            {
+                BeginInvoke((Action)UserFixesApplyGridLayout);
+            }
+            catch (InvalidOperationException ex)
+            {
+                Program.Log(ex);
+            }
         }
 
         private PCKReaderFile? UserFixesGetContextFile()
@@ -310,6 +336,38 @@ namespace GodotPCKExplorer.UI
 
         private static string? UserFixesTryGetSourceVirtualPath(string outputRoot, string generatedCsv)
         {
+            // Prefer the exact source_file value preserved in GDRE's rewritten import
+            // metadata. The exported CSV's output folder can be .assets for projects
+            // whose source file was outside the normal res:// tree.
+            string importMetadataPath = generatedCsv + ".import";
+            if (File.Exists(importMetadataPath))
+            {
+                try
+                {
+                    string metadata = File.ReadAllText(importMetadataPath, Encoding.UTF8);
+                    Match sourceMatch = Regex.Match(
+                        metadata,
+                        "(?m)^\\s*source_file\\s*=\\s*\"(?<path>(?:[^\"\\\\]|\\\\.)*)\"",
+                        RegexOptions.CultureInvariant);
+                    if (sourceMatch.Success)
+                    {
+                        string sourcePath = sourceMatch.Groups["path"].Value
+                            .Replace("\\\"", "\"")
+                            .Replace("\\\\", "\\")
+                            .Replace('\\', '/');
+                        if (sourcePath.StartsWith("res://", StringComparison.OrdinalIgnoreCase) &&
+                            sourcePath.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return sourcePath;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Program.Log("無法讀取 GDRE CSV 匯入中繼資料：" + ex.Message);
+                }
+            }
+
             string relativePath = Path.GetRelativePath(outputRoot, generatedCsv).Replace('\\', '/');
             if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath) ||
                 relativePath == ".." || relativePath.StartsWith("../", StringComparison.Ordinal) ||
@@ -381,6 +439,13 @@ namespace GodotPCKExplorer.UI
                 return;
             }
 
+            string normalizedTranslationPath = targetFile.FilePath.Replace('\\', '/');
+            if (normalizedTranslationPath.IndexOfAny(new[] { '*', '?', '[', ']' }) >= 0)
+            {
+                Program.ShowMessage("所選 .translation 路徑含有 GDRE glob 保留字（*、?、[、]），無法保證只更新該資源，已取消修補。", "CSV 翻譯修補", MessageType.Warning);
+                return;
+            }
+
             byte[]? encryptionKey = pckReader.ReceivedEncryptionKey;
             if (pckReader.IsEncrypted && encryptionKey is not { Length: 32 })
             {
@@ -437,8 +502,35 @@ namespace GodotPCKExplorer.UI
                 return;
             }
 
-            List<string>? selectedLocales = UserFixesShowLocaleSelection(locales, UserFixesGetLocaleFromTranslationPath(targetFile.FilePath));
-            if (selectedLocales == null || selectedLocales.Count == 0)
+            string? detectedLocale = UserFixesGetLocaleFromTranslationPath(targetFile.FilePath);
+            string? selectedLocale = detectedLocale == null
+                ? (locales.Count == 1 ? locales[0] : null)
+                : locales.FirstOrDefault(locale => locale.Equals(detectedLocale, StringComparison.OrdinalIgnoreCase));
+
+            if (selectedLocale == null)
+            {
+                string reason = detectedLocale == null
+                    ? "所選 .translation 檔名沒有可辨識的語系後綴，而且 CSV 含有多個語系。"
+                    : $"所選檔案判定為「{detectedLocale}」，但 CSV 標題列沒有完全對應的語系欄位。";
+                Program.ShowMessage(
+                    reason + "\r\n\r\n為避免把文字寫進錯誤語系，已取消修補。請確認檔名格式為「檔名.語系.translation」，且 CSV 標題未被改名。\r\nCSV 語系：" + string.Join(", ", locales),
+                    "無法判定目標語系",
+                    MessageType.Warning);
+                return;
+            }
+
+            // A right-click on one .translation resource identifies exactly one target
+            // locale. Never expose a multi-select locale checklist here: it can create
+            // a different language resource instead of updating the selected one.
+            List<string> selectedLocales = new() { selectedLocale };
+            DialogResult confirmTarget = MessageBox.Show(
+                this,
+                $"要更新的封包項目：\r\n{targetFile.FilePath}\r\n\r\n判定語系：{selectedLocale}\r\nCSV 來源：{sourcePath}\r\n\r\n只會更新這一個語系，不會改動 CSV 的其他語系欄位。是否繼續？",
+                "確認翻譯目標",
+                MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Information,
+                MessageBoxDefaultButton.Button1);
+            if (confirmTarget != DialogResult.OK)
                 return;
 
             DialogResult outputMode = MessageBox.Show(
@@ -447,7 +539,7 @@ namespace GodotPCKExplorer.UI
                 "GDRE 翻譯修補輸出方式",
                 MessageBoxButtons.YesNoCancel,
                 MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2);
+                MessageBoxDefaultButton.Button1);
 
             if (outputMode == DialogResult.Cancel)
                 return;
@@ -545,11 +637,32 @@ namespace GodotPCKExplorer.UI
                         }
 
                         UserFixesRememberTranslationSourcePath(csvPath, sourcePath);
-                        Program.ShowMessage(
-                            $"已建立翻譯修補 PCK。\r\n\r\n原始封包：\r\n{pckReader.PackPath}\r\n\r\n新封包：\r\n{outputPath}\r\n\r\n更新語系：{string.Join(", ", selectedLocales)}",
-                            "翻譯 PCK 修補完成",
-                            MessageType.Info);
-                        UserFixesOpenContainingDirectory(outputPath);
+                        UserFixesVerifyPatchedPck(
+                            executable,
+                            outputPath,
+                            targetFile.FilePath,
+                            selectedLocale,
+                            csvPath,
+                            encryptionKey,
+                            (verified, verificationMessage) =>
+                            {
+                                if (verified)
+                                {
+                                    Program.ShowMessage(
+                                        $"已建立新 PCK，並重新讀取封包內的翻譯資源確認修改值。\r\n\r\n目標語系：{selectedLocale}\r\n驗證結果：通過\r\n{verificationMessage}\r\n\r\n新封包：\r\n{outputPath}",
+                                        "翻譯 PCK 建立及驗證完成",
+                                        MessageType.Info);
+                                }
+                                else
+                                {
+                                    Program.ShowMessage(
+                                        $"GDRE 已產生新 PCK，但重新讀取驗證未通過，因此不能認定翻譯已正確套用。\r\n\r\n目標語系：{selectedLocale}\r\n原因：{verificationMessage}\r\n\r\n新封包仍保留在：\r\n{outputPath}\r\n請先不要用它取代原始封包。",
+                                        "翻譯 PCK 尚未驗證成功",
+                                        MessageType.Warning);
+                                }
+
+                                UserFixesOpenContainingDirectory(outputPath);
+                            });
                     }
                     else
                     {
@@ -663,14 +776,20 @@ namespace GodotPCKExplorer.UI
                 throw new InvalidDataException("CSV 是空檔案。");
 
             List<string> fields = UserFixesParseCsvRecord(headerLine);
-            if (!fields.Any(field => field.Equals("key", StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidDataException("CSV 第一列缺少 key 欄位。");
+            if (!fields.Any(field => field.Equals("key", StringComparison.Ordinal)))
+                throw new InvalidDataException("CSV 第一列必須包含大小寫完全相同的 key 欄位；GDRE 會以此欄位辨識翻譯鍵。");
 
-            return fields
-                .Select(field => field.Trim())
-                .Where(field => !string.IsNullOrWhiteSpace(field) && !field.Equals("key", StringComparison.OrdinalIgnoreCase))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
+            List<string> locales = fields
+                .Where(field => !string.IsNullOrWhiteSpace(field) && !field.Equals("key", StringComparison.Ordinal))
                 .ToList();
+
+            if (locales.Any(locale => !string.Equals(locale, locale.Trim(), StringComparison.Ordinal)))
+                throw new InvalidDataException("CSV 語系標題前後含有空白。GDRE 會把空白視為語系名稱的一部分，請移除標題欄位的空白。");
+
+            if (locales.Distinct(StringComparer.Ordinal).Count() != locales.Count)
+                throw new InvalidDataException("CSV 有重複的語系標題，無法安全修補。");
+
+            return locales;
         }
 
         private static List<string> UserFixesParseCsvRecord(string record)
@@ -712,84 +831,6 @@ namespace GodotPCKExplorer.UI
             return fields;
         }
 
-        private List<string>? UserFixesShowLocaleSelection(IReadOnlyList<string> locales, string? suggestedLocale)
-        {
-            using var dialog = new Form
-            {
-                Text = "選擇要修補的語系",
-                StartPosition = FormStartPosition.CenterParent,
-                FormBorderStyle = FormBorderStyle.Sizable,
-                MinimizeBox = false,
-                MaximizeBox = false,
-                ShowInTaskbar = false,
-                MinimumSize = new Size(340, 360),
-                ClientSize = new Size(390, 440)
-            };
-
-            var description = new Label
-            {
-                Text = "勾選要寫入翻譯資源的語系。若只修改單一語言，請勿勾選其他語系。\r\n請保留 CSV 的 key 欄與原始列順序；只修改語系欄，不要刪除、重排或改寫 key。",
-                Dock = DockStyle.Top,
-                Height = 68,
-                Padding = new Padding(10, 8, 10, 4)
-            };
-            var checkedLocales = new CheckedListBox
-            {
-                Dock = DockStyle.Fill,
-                CheckOnClick = true,
-                IntegralHeight = false
-            };
-
-            foreach (string locale in locales)
-                checkedLocales.Items.Add(locale, !string.IsNullOrWhiteSpace(suggestedLocale) && locale.Equals(suggestedLocale, StringComparison.OrdinalIgnoreCase));
-
-            if (checkedLocales.CheckedItems.Count == 0 && locales.Count == 1)
-                checkedLocales.SetItemChecked(0, true);
-
-            var buttons = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Bottom,
-                Height = 48,
-                FlowDirection = FlowDirection.RightToLeft,
-                Padding = new Padding(6),
-                WrapContents = false
-            };
-            var ok = new Button { Text = "確定", DialogResult = DialogResult.OK, Width = 82 };
-            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Width = 82 };
-            var selectAll = new Button { Text = "全選", Width = 70 };
-            var selectNone = new Button { Text = "全不選", Width = 70 };
-            selectAll.Click += (_, _) =>
-            {
-                for (int i = 0; i < checkedLocales.Items.Count; i++)
-                    checkedLocales.SetItemChecked(i, true);
-            };
-            selectNone.Click += (_, _) =>
-            {
-                for (int i = 0; i < checkedLocales.Items.Count; i++)
-                    checkedLocales.SetItemChecked(i, false);
-            };
-            buttons.Controls.Add(ok);
-            buttons.Controls.Add(cancel);
-            buttons.Controls.Add(selectNone);
-            buttons.Controls.Add(selectAll);
-            dialog.Controls.Add(checkedLocales);
-            dialog.Controls.Add(buttons);
-            dialog.Controls.Add(description);
-            dialog.AcceptButton = ok;
-            dialog.CancelButton = cancel;
-
-            if (dialog.ShowDialog(this) != DialogResult.OK)
-                return null;
-
-            List<string> selected = checkedLocales.CheckedItems.Cast<object>()
-                .Select(item => Convert.ToString(item) ?? string.Empty)
-                .Where(value => !string.IsNullOrWhiteSpace(value))
-                .ToList();
-            if (selected.Count == 0)
-                Program.ShowMessage("至少要選擇一個語系。", "未選擇語系", MessageType.Warning);
-            return selected;
-        }
-
         private static string? UserFixesGetLocaleFromTranslationPath(string translationPath)
         {
             string fileName = UserFixesGetVirtualFileName(translationPath.Replace('\\', '/'));
@@ -805,6 +846,211 @@ namespace GodotPCKExplorer.UI
             return Regex.IsMatch(possibleLocale, @"^[a-z]{2,3}(?:[_-][a-z0-9]+)*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
                 ? possibleLocale
                 : null;
+        }
+
+        private void UserFixesVerifyPatchedPck(
+            string executable,
+            string patchedPackPath,
+            string translationVirtualPath,
+            string locale,
+            string expectedCsvPath,
+            byte[]? encryptionKey,
+            Action<bool, string> completed)
+        {
+            string temporaryDirectory = Path.Combine(
+                GlobalConstants.TempPath,
+                "GDRE_TranslationVerify_" + Guid.NewGuid().ToString("N"));
+
+            try
+            {
+                Directory.CreateDirectory(temporaryDirectory);
+                ProcessStartInfo startInfo = FeatureCreateGdreProcessStartInfo(executable);
+                startInfo.ArgumentList.Add("--headless");
+                startInfo.ArgumentList.Add($"--recover={patchedPackPath}");
+                startInfo.ArgumentList.Add($"--include={translationVirtualPath}");
+                startInfo.ArgumentList.Add($"--output={temporaryDirectory}");
+                if (encryptionKey is { Length: 32 })
+                    startInfo.ArgumentList.Add($"--key={Convert.ToHexString(encryptionKey)}");
+
+                UserFixesRunGdreProcess(startInfo, exitCode =>
+                {
+                    if (exitCode != 0)
+                    {
+                        completed(false, $"回讀 GDRE 還原失敗，結束代碼 {exitCode}。驗證暫存資料保留於：{temporaryDirectory}");
+                        return;
+                    }
+
+                    try
+                    {
+                        string[] csvFiles = Directory.Exists(temporaryDirectory)
+                            ? Directory.GetFiles(temporaryDirectory, "*.csv", SearchOption.AllDirectories)
+                            : Array.Empty<string>();
+                        if (csvFiles.Length != 1)
+                        {
+                            completed(false, $"回讀所選翻譯後預期得到一個 CSV，實際得到 {csvFiles.Length} 個。驗證暫存資料：{temporaryDirectory}");
+                            return;
+                        }
+
+                        Dictionary<string, string> expected = UserFixesReadTranslationMessagesByKey(expectedCsvPath, locale);
+                        Dictionary<string, string> actual = UserFixesReadTranslationMessagesByKey(csvFiles[0], locale);
+                        string? difference = UserFixesFindTranslationDifference(expected, actual);
+                        if (difference != null)
+                        {
+                            completed(false, difference + $"\r\n驗證暫存資料：{temporaryDirectory}");
+                            return;
+                        }
+
+                        UserFixesTryDeleteDirectory(temporaryDirectory);
+                        completed(true, $"回讀比對 {expected.Count:N0} 個翻譯鍵，目標語系「{locale}」的文字皆一致。");
+                    }
+                    catch (Exception ex)
+                    {
+                        Program.Log(ex);
+                        completed(false, $"無法解析回讀 CSV：{ex.Message}\r\n驗證暫存資料：{temporaryDirectory}");
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                completed(false, $"無法啟動新 PCK 回讀驗證：{ex.Message}");
+                UserFixesTryDeleteDirectory(temporaryDirectory);
+            }
+        }
+
+        private static Dictionary<string, string> UserFixesReadTranslationMessagesByKey(string csvPath, string locale)
+        {
+            List<List<string>> rows = UserFixesReadCsvRecords(csvPath);
+            if (rows.Count == 0)
+                throw new InvalidDataException("CSV 沒有標題列。");
+
+            List<string> header = rows[0];
+            int keyIndex = header.FindIndex(value => value.Equals("key", StringComparison.Ordinal));
+            int localeIndex = header.FindIndex(value => value.Equals(locale, StringComparison.Ordinal));
+            if (keyIndex < 0)
+                throw new InvalidDataException("CSV 缺少大小寫正確的 key 欄位。");
+            if (localeIndex < 0)
+                throw new InvalidDataException($"CSV 缺少目標語系欄位「{locale}」。");
+
+            var messages = new Dictionary<string, string>(StringComparer.Ordinal);
+            for (int rowIndex = 1; rowIndex < rows.Count; rowIndex++)
+            {
+                List<string> row = rows[rowIndex];
+                if (keyIndex >= row.Count)
+                    continue;
+
+                string key = row[keyIndex];
+                if (string.IsNullOrEmpty(key))
+                    continue;
+
+                string value = localeIndex < row.Count ? row[localeIndex] : string.Empty;
+                value = value.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+                if (!messages.TryAdd(key, value))
+                    throw new InvalidDataException($"CSV 出現重複的翻譯 key：「{key}」。");
+            }
+
+            return messages;
+        }
+
+        private static List<List<string>> UserFixesReadCsvRecords(string csvPath)
+        {
+            using var reader = new StreamReader(csvPath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            var records = new List<List<string>>();
+            var row = new List<string>();
+            var field = new StringBuilder();
+            bool insideQuotes = false;
+            int raw;
+
+            while ((raw = reader.Read()) >= 0)
+            {
+                char current = (char)raw;
+                if (insideQuotes)
+                {
+                    if (current == '"')
+                    {
+                        if (reader.Peek() == '"')
+                        {
+                            reader.Read();
+                            field.Append('\"');
+                        }
+                        else
+                        {
+                            insideQuotes = false;
+                        }
+                    }
+                    else
+                    {
+                        field.Append(current);
+                    }
+
+                    continue;
+                }
+
+                if (current == ',' )
+                {
+                    row.Add(field.ToString());
+                    field.Clear();
+                }
+                else if (current == '\r' || current == '\n')
+                {
+                    if (current == '\r' && reader.Peek() == '\n')
+                        reader.Read();
+                    row.Add(field.ToString());
+                    field.Clear();
+                    records.Add(row);
+                    row = new List<string>();
+                }
+                else if (current == '"' && field.Length == 0)
+                {
+                    insideQuotes = true;
+                }
+                else
+                {
+                    field.Append(current);
+                }
+            }
+
+            if (insideQuotes)
+                throw new InvalidDataException("CSV 內容有未成對的雙引號。");
+
+            if (field.Length > 0 || row.Count > 0)
+            {
+                row.Add(field.ToString());
+                records.Add(row);
+            }
+
+            return records;
+        }
+
+        private static string? UserFixesFindTranslationDifference(
+            IReadOnlyDictionary<string, string> expected,
+            IReadOnlyDictionary<string, string> actual)
+        {
+            if (expected.Count != actual.Count)
+                return $"翻譯鍵數量不一致：編輯後 CSV 為 {expected.Count:N0}，新 PCK 回讀為 {actual.Count:N0}。";
+
+            int differences = 0;
+            string? firstDifference = null;
+            foreach (KeyValuePair<string, string> item in expected)
+            {
+                if (!actual.TryGetValue(item.Key, out string? actualValue))
+                {
+                    differences++;
+                    firstDifference ??= $"回讀結果缺少 key「{item.Key}」。";
+                }
+                else if (!string.Equals(item.Value, actualValue, StringComparison.Ordinal))
+                {
+                    differences++;
+                    firstDifference ??= $"key「{item.Key}」的文字與 CSV 不一致。";
+                }
+
+                if (differences >= 5)
+                    break;
+            }
+
+            return differences == 0
+                ? null
+                : $"回讀後有至少 {differences} 筆翻譯內容不一致。{firstDifference}";
         }
 
         private void UserFixesRunGdreProcess(ProcessStartInfo startInfo, Action<int> completed)
@@ -918,15 +1164,19 @@ namespace GodotPCKExplorer.UI
             {
                 dataGridView1.AllowUserToResizeColumns = true;
                 dataGridView1.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+                dataGridView1.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
                 dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
                 dataGridView1.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.True;
-                dataGridView1.ColumnHeadersHeight = Math.Clamp(config.MainFormGridHeaderHeight, 36, 120);
+                dataGridView1.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+                dataGridView1.ColumnHeadersDefaultCellStyle.Padding = new Padding(8, 6, 8, 6);
 
                 foreach (DataGridViewColumn column in dataGridView1.Columns)
                 {
                     column.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
                     column.Resizable = DataGridViewTriState.True;
                     column.HeaderCell.Style.WrapMode = DataGridViewTriState.True;
+                    column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
+                    column.HeaderCell.Style.Padding = new Padding(8, 6, 8, 6);
                     column.MinimumWidth = column.Name == "path" ? 180 : 56;
                 }
 
@@ -939,6 +1189,8 @@ namespace GodotPCKExplorer.UI
                     }
                 }
 
+                int minimumHeaderHeight = UserFixesGetMinimumGridHeaderHeight();
+                dataGridView1.ColumnHeadersHeight = Math.Max(minimumHeaderHeight, Math.Clamp(config.MainFormGridHeaderHeight, minimumHeaderHeight, 160));
                 _userFixesPathColumnManualWidth = config.MainFormGridPathColumnManualWidth;
             }
             finally
@@ -950,14 +1202,76 @@ namespace GodotPCKExplorer.UI
                 UserFixesFitPathColumnToAvailableWidth();
         }
 
+        private int UserFixesGetMinimumGridHeaderHeight()
+        {
+            Font headerFont = dataGridView1.ColumnHeadersDefaultCellStyle.Font ?? dataGridView1.Font;
+            int maximumTextHeight = TextRenderer.MeasureText(
+                "Ag",
+                headerFont,
+                new Size(400, 100),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Height;
+
+            // Measure each header against its actual column width. Some translated
+            // labels wrap to two lines after a user narrows a column; reserve enough
+            // height for every line plus vertical padding.
+            foreach (DataGridViewColumn column in dataGridView1.Columns)
+            {
+                if (!column.Visible || string.IsNullOrEmpty(column.HeaderText))
+                    continue;
+
+                Padding padding = column.HeaderCell.Style.Padding;
+                int textWidth = Math.Max(24, column.Width - padding.Horizontal - 24);
+                Size measured = TextRenderer.MeasureText(
+                    column.HeaderText,
+                    column.HeaderCell.Style.Font ?? headerFont,
+                    new Size(textWidth, 1000),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                maximumTextHeight = Math.Max(maximumTextHeight, measured.Height);
+            }
+
+            // Keep a practical minimum even at small font sizes; the old 36px value
+            // clipped glyph tops on the user's grid. The cap avoids extreme heights.
+            return Math.Clamp(Math.Max(48, maximumTextHeight + 24), 48, 140);
+        }
+
+        private void UserFixesEnsureGridHeaderHeight()
+        {
+            if (_userFixesApplyingGridLayout || _userFixesApplyingHeaderHeight || dataGridView1.IsDisposed)
+                return;
+
+            int minimumHeight = UserFixesGetMinimumGridHeaderHeight();
+            if (dataGridView1.ColumnHeadersHeight >= minimumHeight)
+                return;
+
+            _userFixesApplyingHeaderHeight = true;
+            try
+            {
+                dataGridView1.ColumnHeadersHeight = minimumHeight;
+            }
+            finally
+            {
+                _userFixesApplyingHeaderHeight = false;
+            }
+        }
+
+        private void UserFixesGrid_ColumnHeadersHeightChanged(object? sender, EventArgs e)
+        {
+            UserFixesEnsureGridHeaderHeight();
+        }
+
         private void UserFixesGrid_ColumnWidthChanged(object? sender, DataGridViewColumnEventArgs e)
         {
             if (_userFixesApplyingGridLayout || dataGridView1.IsDisposed)
                 return;
 
+            UserFixesEnsureGridHeaderHeight();
+            GUIConfig.Instance.MainFormGridColumnWidths ??= new Dictionary<string, int>();
+            GUIConfig.Instance.MainFormGridColumnWidths[e.Column.Name] = e.Column.Width;
+
             if (e.Column.Name == "path")
             {
                 _userFixesPathColumnManualWidth = true;
+                GUIConfig.Instance.MainFormGridPathColumnManualWidth = true;
                 return;
             }
 
@@ -990,6 +1304,7 @@ namespace GodotPCKExplorer.UI
         {
             if (!_userFixesPathColumnManualWidth && !_userFixesApplyingGridLayout)
                 UserFixesFitPathColumnToAvailableWidth();
+            UserFixesEnsureGridHeaderHeight();
         }
 
         private void UserFixesFitPathColumnToAvailableWidth()
@@ -1034,7 +1349,9 @@ namespace GodotPCKExplorer.UI
                 config.MainFormGridColumnWidths[column.Name] = column.Width;
 
             config.MainFormGridPathColumnManualWidth = _userFixesPathColumnManualWidth;
-            config.MainFormGridHeaderHeight = dataGridView1.ColumnHeadersHeight;
+            config.MainFormGridHeaderHeight = Math.Max(
+                UserFixesGetMinimumGridHeaderHeight(),
+                dataGridView1.ColumnHeadersHeight);
             config.Save();
         }
     }
