@@ -58,7 +58,7 @@ namespace GodotPCKExplorer.UI
 
             ToolStripMenuItem? recoverContextItem = cms_table_row.Items
                 .OfType<ToolStripMenuItem>()
-                .FirstOrDefault(item => item.Text.StartsWith("使用 GDRE 反編譯／還原此項目", StringComparison.Ordinal));
+                .FirstOrDefault(item => item.Text?.StartsWith("使用 GDRE 反編譯／還原此項目", StringComparison.Ordinal) == true);
 
             cms_table_row.Opening += (_, _) =>
             {
@@ -334,39 +334,45 @@ namespace GodotPCKExplorer.UI
             }
         }
 
+        private static string? UserFixesTryGetSourceVirtualPathFromMetadata(string csvPath)
+        {
+            string metadataPath = csvPath + ".import";
+            if (!File.Exists(metadataPath))
+                return null;
+
+            try
+            {
+                string metadata = File.ReadAllText(metadataPath, Encoding.UTF8);
+                Match sourceMatch = Regex.Match(
+                    metadata,
+                    "(?m)^\\s*source_file\\s*=\\s*\"(?<path>(?:[^\"\\\\]|\\\\.)*)\"",
+                    RegexOptions.CultureInvariant);
+                if (!sourceMatch.Success)
+                    return null;
+
+                string sourcePath = sourceMatch.Groups["path"].Value
+                    .Replace("\\\"", "\"")
+                    .Replace("\\\\", "\\")
+                    .Replace('\\', '/');
+                return sourcePath.StartsWith("res://", StringComparison.OrdinalIgnoreCase) &&
+                    sourcePath.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)
+                    ? sourcePath
+                    : null;
+            }
+            catch (Exception ex)
+            {
+                Program.Log("無法讀取所選 CSV 的 GDRE 匯入中繼資料：" + ex.Message);
+                return null;
+            }
+        }
+
         private static string? UserFixesTryGetSourceVirtualPath(string outputRoot, string generatedCsv)
         {
-            // Prefer the exact source_file value preserved in GDRE's rewritten import
-            // metadata. The exported CSV's output folder can be .assets for projects
-            // whose source file was outside the normal res:// tree.
-            string importMetadataPath = generatedCsv + ".import";
-            if (File.Exists(importMetadataPath))
-            {
-                try
-                {
-                    string metadata = File.ReadAllText(importMetadataPath, Encoding.UTF8);
-                    Match sourceMatch = Regex.Match(
-                        metadata,
-                        "(?m)^\\s*source_file\\s*=\\s*\"(?<path>(?:[^\"\\\\]|\\\\.)*)\"",
-                        RegexOptions.CultureInvariant);
-                    if (sourceMatch.Success)
-                    {
-                        string sourcePath = sourceMatch.Groups["path"].Value
-                            .Replace("\\\"", "\"")
-                            .Replace("\\\\", "\\")
-                            .Replace('\\', '/');
-                        if (sourcePath.StartsWith("res://", StringComparison.OrdinalIgnoreCase) &&
-                            sourcePath.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
-                        {
-                            return sourcePath;
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Program.Log("無法讀取 GDRE CSV 匯入中繼資料：" + ex.Message);
-                }
-            }
+            // The shared metadata reader is also used when a user selects a CSV
+            // exported directly by GDRE. Keep one parser for both workflows.
+            string? metadataSourcePath = UserFixesTryGetSourceVirtualPathFromMetadata(generatedCsv);
+            if (metadataSourcePath != null)
+                return metadataSourcePath;
 
             string relativePath = Path.GetRelativePath(outputRoot, generatedCsv).Replace('\\', '/');
             if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath) ||
@@ -469,7 +475,11 @@ namespace GodotPCKExplorer.UI
                 return;
 
             string csvPath = Path.GetFullPath(csvDialog.FileName);
-            string? sourcePath = UserFixesFindRememberedTranslationSourcePath(csvPath);
+            // A CSV exported directly from GDRE may have its original .import sidecar
+            // even when it was not exported through this application's menu. Prefer
+            // that metadata before falling back to the saved association or a guess.
+            string? sourcePath = UserFixesTryGetSourceVirtualPathFromMetadata(csvPath)
+                ?? UserFixesFindRememberedTranslationSourcePath(csvPath);
             if (sourcePath == null)
                 sourcePath = UserFixesPromptTranslationSourcePath(targetFile.FilePath);
             if (sourcePath == null)
@@ -891,8 +901,13 @@ namespace GodotPCKExplorer.UI
                             return;
                         }
 
-                        Dictionary<string, string> expected = UserFixesReadTranslationMessagesByKey(expectedCsvPath, locale);
-                        Dictionary<string, string> actual = UserFixesReadTranslationMessagesByKey(csvFiles[0], locale);
+                        // OptimizedTranslation does not retain original message keys.
+                        // GDRE reconstructs synthetic keys during each export, so compare
+                        // those by their encoded message index rather than the heuristic
+                        // text suffix. Normal keys are compared by key; row order is only
+                        // the fallback when the CSV contains missing or duplicate keys.
+                        List<KeyValuePair<string, string>> expected = UserFixesReadTranslationRows(expectedCsvPath, locale);
+                        List<KeyValuePair<string, string>> actual = UserFixesReadTranslationRows(csvFiles[0], locale);
                         string? difference = UserFixesFindTranslationDifference(expected, actual);
                         if (difference != null)
                         {
@@ -901,7 +916,7 @@ namespace GodotPCKExplorer.UI
                         }
 
                         UserFixesTryDeleteDirectory(temporaryDirectory);
-                        completed(true, $"回讀比對 {expected.Count:N0} 個翻譯鍵，目標語系「{locale}」的文字皆一致。");
+                        completed(true, $"回讀比對 {expected.Count:N0} 筆翻譯資料列，目標語系「{locale}」的文字皆一致。");
                     }
                     catch (Exception ex)
                     {
@@ -918,7 +933,7 @@ namespace GodotPCKExplorer.UI
             }
         }
 
-        private static Dictionary<string, string> UserFixesReadTranslationMessagesByKey(string csvPath, string locale)
+        private static List<KeyValuePair<string, string>> UserFixesReadTranslationRows(string csvPath, string locale)
         {
             List<List<string>> rows = UserFixesReadCsvRecords(csvPath);
             if (rows.Count == 0)
@@ -932,21 +947,19 @@ namespace GodotPCKExplorer.UI
             if (localeIndex < 0)
                 throw new InvalidDataException($"CSV 缺少目標語系欄位「{locale}」。");
 
-            var messages = new Dictionary<string, string>(StringComparer.Ordinal);
+            var messages = new List<KeyValuePair<string, string>>(Math.Max(0, rows.Count - 1));
             for (int rowIndex = 1; rowIndex < rows.Count; rowIndex++)
             {
                 List<string> row = rows[rowIndex];
-                if (keyIndex >= row.Count)
+                // Ignore completely empty trailing lines introduced by spreadsheet
+                // editors, but preserve rows with an empty key and an actual message.
+                if (row.All(string.IsNullOrEmpty))
                     continue;
 
-                string key = row[keyIndex];
-                if (string.IsNullOrEmpty(key))
-                    continue;
-
+                string key = keyIndex < row.Count ? row[keyIndex] : string.Empty;
                 string value = localeIndex < row.Count ? row[localeIndex] : string.Empty;
                 value = value.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-                if (!messages.TryAdd(key, value))
-                    throw new InvalidDataException($"CSV 出現重複的翻譯 key：「{key}」。");
+                messages.Add(new KeyValuePair<string, string>(key, value));
             }
 
             return messages;
@@ -1023,34 +1036,83 @@ namespace GodotPCKExplorer.UI
         }
 
         private static string? UserFixesFindTranslationDifference(
-            IReadOnlyDictionary<string, string> expected,
-            IReadOnlyDictionary<string, string> actual)
+            IReadOnlyList<KeyValuePair<string, string>> expected,
+            IReadOnlyList<KeyValuePair<string, string>> actual)
         {
             if (expected.Count != actual.Count)
-                return $"翻譯鍵數量不一致：編輯後 CSV 為 {expected.Count:N0}，新 PCK 回讀為 {actual.Count:N0}。";
+                return $"翻譯資料列數量不一致：編輯後 CSV 為 {expected.Count:N0}，新 PCK 回讀為 {actual.Count:N0}。";
 
-            int differences = 0;
-            string? firstDifference = null;
-            foreach (KeyValuePair<string, string> item in expected)
+            // Normal recovered keys are stable identifiers. For OptimizedTranslation,
+            // GDRE emits synthetic <!MissingKey:index:...> keys; the message text suffix
+            // can be reconstructed differently, but the encoded message index is stable.
+            // Compare with these stable identities so spreadsheet row sorting and key
+            // reconstruction do not create false verification failures.
+            List<string?> expectedIds = expected
+                .Select(row => UserFixesGetTranslationVerificationKey(row.Key))
+                .ToList();
+            List<string?> actualIds = actual
+                .Select(row => UserFixesGetTranslationVerificationKey(row.Key))
+                .ToList();
+
+            bool canCompareByIdentity = expectedIds.All(id => id != null) &&
+                actualIds.All(id => id != null) &&
+                expectedIds.Distinct(StringComparer.Ordinal).Count() == expectedIds.Count &&
+                actualIds.Distinct(StringComparer.Ordinal).Count() == actualIds.Count;
+
+            if (canCompareByIdentity)
             {
-                if (!actual.TryGetValue(item.Key, out string? actualValue))
+                var expectedById = new Dictionary<string, string>(StringComparer.Ordinal);
+                var actualById = new Dictionary<string, string>(StringComparer.Ordinal);
+                for (int index = 0; index < expected.Count; index++)
+                    expectedById.Add(expectedIds[index]!, expected[index].Value);
+                for (int index = 0; index < actual.Count; index++)
+                    actualById.Add(actualIds[index]!, actual[index].Value);
+
+                foreach (KeyValuePair<string, string> item in expectedById)
                 {
-                    differences++;
-                    firstDifference ??= $"回讀結果缺少 key「{item.Key}」。";
-                }
-                else if (!string.Equals(item.Value, actualValue, StringComparison.Ordinal))
-                {
-                    differences++;
-                    firstDifference ??= $"key「{item.Key}」的文字與 CSV 不一致。";
+                    if (!actualById.TryGetValue(item.Key, out string? actualValue))
+                        return $"新 PCK 回讀結果缺少翻譯項目「{item.Key}」。";
+                    if (!string.Equals(item.Value, actualValue, StringComparison.Ordinal))
+                        return $"翻譯項目「{item.Key}」的文字與 CSV 不一致。";
                 }
 
-                if (differences >= 5)
-                    break;
+                return null;
             }
 
-            return differences == 0
-                ? null
-                : $"回讀後有至少 {differences} 筆翻譯內容不一致。{firstDifference}";
+            // When CSV rows have missing/duplicate keys, the only safe fallback is
+            // strict row-order comparison, because GDRE may apply those rows by index.
+            for (int index = 0; index < expected.Count; index++)
+            {
+                if (!string.Equals(expected[index].Value, actual[index].Value, StringComparison.Ordinal))
+                    return $"第 {index + 1:N0} 筆（依原始資料列順序）翻譯文字與 CSV 不一致。";
+            }
+
+            return null;
+        }
+
+        private static string? UserFixesGetTranslationVerificationKey(string key)
+        {
+            const string missingKeyPrefix = "<!MissingKey:";
+            if (key.StartsWith(missingKeyPrefix, StringComparison.Ordinal))
+            {
+                int delimiter = key.IndexOf(':', missingKeyPrefix.Length);
+                if (delimiter <= missingKeyPrefix.Length)
+                    return null;
+
+                string indexText = key[missingKeyPrefix.Length..delimiter];
+                if (!int.TryParse(
+                    indexText,
+                    System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out int messageIndex))
+                {
+                    return null;
+                }
+
+                return "missing-index:" + messageIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            return string.IsNullOrEmpty(key) ? null : "key:" + key;
         }
 
         private void UserFixesRunGdreProcess(ProcessStartInfo startInfo, Action<int> completed)
@@ -1271,6 +1333,7 @@ namespace GodotPCKExplorer.UI
                 maximumTextHeight = TextRenderer.MeasureText(
                     "Ag",
                     headerFont,
+                    new Size(4096, Math.Max(100, headerFont.Height * 3)),
                     TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Height;
             }
 
