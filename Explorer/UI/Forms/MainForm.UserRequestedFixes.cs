@@ -1166,31 +1166,58 @@ namespace GodotPCKExplorer.UI
                 dataGridView1.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
                 dataGridView1.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
                 dataGridView1.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
-                dataGridView1.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.True;
+                dataGridView1.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
                 dataGridView1.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-                dataGridView1.ColumnHeadersDefaultCellStyle.Padding = new Padding(8, 6, 8, 6);
+                dataGridView1.ColumnHeadersDefaultCellStyle.Padding = new Padding(6, 3, 6, 3);
 
+                // Keep the original Explorer layout model: one-line headers, a wide path
+                // column, and compact but readable metadata columns. The previous version
+                // enabled WordBreak and allowed 56px columns, which made CJK headers wrap
+                // one character per line. Never lower the minimum widths already measured
+                // by ConfigureFeatureGridColumnWidths().
                 foreach (DataGridViewColumn column in dataGridView1.Columns)
                 {
                     column.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
                     column.Resizable = DataGridViewTriState.True;
-                    column.HeaderCell.Style.WrapMode = DataGridViewTriState.True;
+                    column.HeaderCell.Style.WrapMode = DataGridViewTriState.False;
                     column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
-                    column.HeaderCell.Style.Padding = new Padding(8, 6, 8, 6);
-                    column.MinimumWidth = column.Name == "path" ? 180 : 56;
+                    column.HeaderCell.Style.Padding = new Padding(6, 3, 6, 3);
+
+                    int standardMinimum = column.Name switch
+                    {
+                        "path" => 180,
+                        "offset" => 96,
+                        "size" => 70,
+                        "encrypted" => 84,
+                        "removal" => 98,
+                        "extension" => 84,
+                        _ => 56
+                    };
+                    int measuredMinimum = UserFixesMeasureSingleLineHeaderWidth(column);
+                    int minimumWidth = Math.Max(Math.Max(column.MinimumWidth, standardMinimum), measuredMinimum);
+
+                    // Increase an undersized column before raising MinimumWidth. This also
+                    // repairs older settings.json values without requiring a manual reset.
+                    if (column.Width < minimumWidth)
+                        column.Width = minimumWidth;
+                    column.MinimumWidth = minimumWidth;
                 }
 
                 foreach (KeyValuePair<string, int> savedWidth in config.MainFormGridColumnWidths)
                 {
-                    if (dataGridView1.Columns.Contains(savedWidth.Key) && savedWidth.Value > 0)
-                    {
-                        DataGridViewColumn column = dataGridView1.Columns[savedWidth.Key]!;
-                        column.Width = Math.Max(column.MinimumWidth, savedWidth.Value);
-                    }
+                    if (!dataGridView1.Columns.Contains(savedWidth.Key) || savedWidth.Value <= 0)
+                        continue;
+
+                    DataGridViewColumn column = dataGridView1.Columns[savedWidth.Key]!;
+                    int restoredWidth = Math.Max(column.MinimumWidth, savedWidth.Value);
+                    if (column.Width != restoredWidth)
+                        column.Width = restoredWidth;
                 }
 
                 int minimumHeaderHeight = UserFixesGetMinimumGridHeaderHeight();
-                dataGridView1.ColumnHeadersHeight = Math.Max(minimumHeaderHeight, Math.Clamp(config.MainFormGridHeaderHeight, minimumHeaderHeight, 160));
+                dataGridView1.ColumnHeadersHeight = Math.Max(
+                    minimumHeaderHeight,
+                    Math.Clamp(config.MainFormGridHeaderHeight, minimumHeaderHeight, 160));
                 _userFixesPathColumnManualWidth = config.MainFormGridPathColumnManualWidth;
             }
             finally
@@ -1202,36 +1229,53 @@ namespace GodotPCKExplorer.UI
                 UserFixesFitPathColumnToAvailableWidth();
         }
 
+        private int UserFixesMeasureSingleLineHeaderWidth(DataGridViewColumn column)
+        {
+            if (string.IsNullOrEmpty(column.HeaderText))
+                return 56;
+
+            Font headerFont = column.HeaderCell.Style.Font ??
+                dataGridView1.ColumnHeadersDefaultCellStyle.Font ?? dataGridView1.Font;
+            Size measured = TextRenderer.MeasureText(
+                column.HeaderText,
+                headerFont,
+                new Size(4096, Math.Max(100, headerFont.Height * 3)),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+
+            // Reserve room for cell padding, the sort glyph, and DPI/border rounding.
+            Padding padding = column.HeaderCell.Style.Padding;
+            return checked(measured.Width + padding.Horizontal + 28);
+        }
+
         private int UserFixesGetMinimumGridHeaderHeight()
         {
-            Font headerFont = dataGridView1.ColumnHeadersDefaultCellStyle.Font ?? dataGridView1.Font;
-            int maximumTextHeight = TextRenderer.MeasureText(
-                "Ag",
-                headerFont,
-                new Size(400, 100),
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Height;
-
-            // Measure each header against its actual column width. Some translated
-            // labels wrap to two lines after a user narrows a column; reserve enough
-            // height for every line plus vertical padding.
+            int maximumTextHeight = 0;
             foreach (DataGridViewColumn column in dataGridView1.Columns)
             {
                 if (!column.Visible || string.IsNullOrEmpty(column.HeaderText))
                     continue;
 
-                Padding padding = column.HeaderCell.Style.Padding;
-                int textWidth = Math.Max(24, column.Width - padding.Horizontal - 24);
+                Font headerFont = column.HeaderCell.Style.Font ??
+                    dataGridView1.ColumnHeadersDefaultCellStyle.Font ?? dataGridView1.Font;
                 Size measured = TextRenderer.MeasureText(
                     column.HeaderText,
-                    column.HeaderCell.Style.Font ?? headerFont,
-                    new Size(textWidth, 1000),
-                    TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    headerFont,
+                    new Size(4096, Math.Max(100, headerFont.Height * 3)),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
                 maximumTextHeight = Math.Max(maximumTextHeight, measured.Height);
             }
 
-            // Keep a practical minimum even at small font sizes; the old 36px value
-            // clipped glyph tops on the user's grid. The cap avoids extreme heights.
-            return Math.Clamp(Math.Max(48, maximumTextHeight + 24), 48, 140);
+            if (maximumTextHeight == 0)
+            {
+                Font headerFont = dataGridView1.ColumnHeadersDefaultCellStyle.Font ?? dataGridView1.Font;
+                maximumTextHeight = TextRenderer.MeasureText(
+                    "Ag",
+                    headerFont,
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Height;
+            }
+
+            // No multi-line wrapping: the minimum is one text line plus vertical padding.
+            return Math.Clamp(maximumTextHeight + 18, 32, 120);
         }
 
         private void UserFixesEnsureGridHeaderHeight()
